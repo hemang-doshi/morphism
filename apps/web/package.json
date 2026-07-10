@@ -1,0 +1,24 @@
+{
+  "name": "@morphism/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint app next.config.ts",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rm -rf .next"
+  },
+  "dependencies": {
+    "@morphism/domain": "workspace:*",
+    "next": "16.2.9",
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "@types/react": "latest",
+    "@types/react-dom": "latest"
+  }
+}

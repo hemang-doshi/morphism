@@ -1,0 +1,15 @@
+node_modules/
+.turbo/
+.next/
+dist/
+coverage/
+.morphism/
+*.log
+*.tsbuildinfo
+.env
+.env.local
+.DS_Store
+playwright-report/
+test-results/
+output/
+.playwright-cli/
