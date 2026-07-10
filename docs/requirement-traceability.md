@@ -7,8 +7,8 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | Projects and adapters | FR-PROJ-001…006 | 3 | SQLite repositories and project/adapter UI | Repository/API tests and browser journey | Verified except portable export (M8) |
 | Source ingestion | FR-SRC-001…012 | 2–3 | Parser/profiler, upload worker, profile/override UI | Unit/scale/repository tests and live upload | Verified |
 | Target schema | FR-TGT-001…007 | 3 | `packages/schema`, versioned repository, synchronized setup UI | Schema/API tests and browser round-trip | Verified except breaking impact analysis (M7) |
-| Mapping suggestions | FR-MAP-001…010 | 4–5 | — | — | Planned |
-| Transformations | FR-TRN-001…010 | 1, 4 | — | — | Planned |
+| Mapping suggestions | FR-MAP-001…010 | 4–5 | Deterministic matcher, Mapping Studio, scoped memory | Matcher/API/repository tests and browser journey | Deterministic/manual scope verified; AI signals due M5 |
+| Transformations | FR-TRN-001…010 | 1, 4 | Typed runtime plus Studio recipes/raw AST editor | Runtime tests and browser multi-source edit | Verified |
 | Preview | FR-PRV-001…006 | 6 | — | — | Planned |
 | Validation | FR-VAL-001…005 | 1, 6 | — | — | Planned |
 | Reconciliation | FR-REC-001…003 | 1, 6 | — | — | Planned |
@@ -93,3 +93,17 @@ Every functional requirement and acceptance criterion will have at least one Giv
 | FR-TGT-007 | Affected-mapping analysis and forced new draft | — | Planned M7 |
 | AC-004 target import | Canonical 31-leaf target schema seed plus JSON Schema/sample/visual input modes | Schema tests and browser save | Verified |
 | AC-024 raw-file privacy UI | Temporary upload path, worker deletion, explicit encrypted-retention gate | Live upload left no temporary/raw retained file | Verified for local ingestion |
+
+## Mapping Studio evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-MAP-001 | `@morphism/matcher` name/token/abbreviation/type/pattern/domain/description-ready/memory scoring | Semantic and 500×500 deterministic tests | Verified |
+| FR-MAP-002, 004 | Suggestion structure separates deterministic/model signals; current matcher uses approved local metadata only | Matcher/API tests | Deterministic portion verified; AI contribution due M5 |
+| FR-MAP-003 | Connector and inspector show sources, target, type, deterministic/combined confidence, evidence, assumptions, risks, and approval state | Browser semantic snapshot | Verified |
+| FR-MAP-005 | Safe/review/clarification/invalid/unmapped classification; every proposal remains unapproved | Matcher tests and canonical browser run | Verified |
+| FR-MAP-006…009 | Portable mapping states, approval/rejection, lock, reason-gated ignore, required-target coverage rail | Contract/API tests and browser manual flow | Verified |
+| FR-MAP-010 | SQLite organisation/target-schema memory stores aliases and validated approved transforms without samples | Repository/matcher tests and live SQLite inspection | Verified |
+| FR-TRN-007…010 | Multi-source/manual decisions, reusable sources, lossy and reversibility display, raw closed-AST editing | Browser two-source `coalesce` plus API schema validation | Verified |
+| AC-009 manual mapping | Virtualized 38→31 canonical Studio and validated deterministic transform editor | Live matcher, manual replacement, undo/redo | Verified for M4; complete required approval set due full journey |
+| AC-025 offline mapping | Matcher, memory, Studio, and transform editor have no provider dependency | Browser run with no provider key | Verified for mapping stage |

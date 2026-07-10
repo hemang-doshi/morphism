@@ -30,5 +30,5 @@ export function contractJsonSchema(): Record<string, unknown> {
   return z.toJSONSchema(contractSchema, { target: 'draft-2020-12', reused: 'ref' }) as Record<string, unknown>;
 }
 
-export { contractSchema, transformSchema, validationRuleSchema } from './schema.js';
+export { contractSchema, mappingSchema, transformSchema, validationRuleSchema } from './schema.js';
 export type * from './types.js';

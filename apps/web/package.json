@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@morphism/domain": "workspace:*",
+    "@tanstack/react-virtual": "latest",
     "next": "16.2.9",
     "react": "latest",
     "react-dom": "latest"

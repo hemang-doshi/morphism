@@ -3,7 +3,9 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
-import { attachTargetSchema, createAdapter, createProject, createSourceArtifact, deleteProject, getAdapter, getProject, getSourceArtifact, listProjects, updateProject, updateSourceField, workspaceRoot } from '@morphism/database';
+import { mappingSchema } from '@morphism/contract';
+import { attachTargetSchema, createAdapter, createProject, createSourceArtifact, deleteProject, getAdapter, getProject, getSourceArtifact, listMappingMemory, listProjects, saveMappingDraft, updateProject, updateSourceField, workspaceRoot } from '@morphism/database';
+import { suggestMappings, type MatchSourceField, type MappingMemory } from '@morphism/matcher';
 import { SOURCE_LIMITS } from '@morphism/parsers';
 import { buildTargetFromFields, importJsonSchema, inferTargetFromSample, type TargetField } from '@morphism/schema';
 import { masterKeyFromEnvironment, safeFileName } from '@morphism/security';
@@ -49,5 +51,14 @@ export async function registerRoutes(app: FastifyInstance) {
   app.post('/api/v1/adapters/:adapterId/target-schema', { schema: { body: { ...objectBody, required: ['name', 'mode', 'value'], properties: { name: { type: 'string', minLength: 1, maxLength: 100 }, mode: { enum: ['json_schema', 'sample', 'visual'] }, value: {} } } } }, async (request, reply) => {
     const body = request.body as { name: string; mode: TargetMode; value: unknown }; const normalized = normalizeTarget(body.mode, body.value);
     const saved = attachTargetSchema((request.params as { adapterId: string }).adapterId, { name: body.name, schema: normalized.schema }); if (!saved) throw fail(404, 'Adapter not found.'); return reply.status(201).send({ target: saved, fields: normalized.fields });
+  });
+  app.post('/api/v1/adapters/:adapterId/suggestions/heuristic', async (request) => {
+    const adapterId=(request.params as {adapterId:string}).adapterId; const workspace=getAdapter(adapterId); if(!workspace)throw fail(404,'Adapter not found.'); const source=workspace.sources.find((item)=>item.status==='ready'&&item.profile); const target=workspace.target as {schema_json?:string}|null; if(!source?.profile||!target?.schema_json)throw fail(409,'Profile a source and define a target before generating suggestions.'); const fields=importJsonSchema(JSON.parse(target.schema_json)).fields; return { suggestions:suggestMappings((source.profile as {fields:MatchSourceField[]}).fields,fields,listMappingMemory(adapterId) as MappingMemory[]), generatedAt:new Date().toISOString(), provider:'deterministic' };
+  });
+  app.patch('/api/v1/adapters/:adapterId/mappings', { schema: { body: { ...objectBody, required:['mappings','ignoredSources'], properties: { mappings:{type:'array',maxItems:1000,items:{type:'object'}}, ignoredSources:{type:'array',maxItems:500,items:{type:'object',required:['name'],properties:{name:{type:'string',minLength:1,maxLength:300},reason:{type:'string',maxLength:500}}}} } } } }, async (request) => {
+    const adapterId=(request.params as {adapterId:string}).adapterId; const workspace=getAdapter(adapterId); if(!workspace)throw fail(404,'Adapter not found.'); const body=request.body as {mappings:Array<Record<string,unknown>>;ignoredSources:Array<{name:string;reason?:string}>}; const source=workspace.sources.find((item)=>item.status==='ready'&&item.profile); const target=workspace.target as {schema_json?:string}|null; if(!source?.profile||!target?.schema_json)throw fail(409,'Mapping requires a profiled source and target schema.'); const sourceFields=(source.profile as {fields:MatchSourceField[]}).fields; const sourceNames=new Set(sourceFields.map((field)=>field.name)); const targetNames=new Set(importJsonSchema(JSON.parse(target.schema_json)).fields.filter((field)=>field.type!=='object').map((field)=>field.path)); const statuses=new Set(['unmapped','suggested','approved','rejected','needs_clarification','invalid','intentionally_ignored','deprecated']);
+    for(const mapping of body.mappings){if(!mappingSchema.safeParse(mapping).success||typeof mapping.target!=='string'||!targetNames.has(mapping.target)||!Array.isArray(mapping.sources)||mapping.sources.some((name)=>typeof name!=='string'||!sourceNames.has(name))||typeof mapping.status!=='string'||!statuses.has(mapping.status))throw fail(400,`Invalid mapping for ${String(mapping.target??'unknown target')}.`);}
+    for(const ignored of body.ignoredSources){const field=sourceFields.find((item)=>item.name===ignored.name);if(!field)throw fail(400,`Unknown ignored source field ${ignored.name}.`);if((field.candidateIdentifier||field.neverShareable||field.sensitiveKinds?.some((kind)=>kind==='restricted'||kind==='financial'))&&!ignored.reason?.trim())throw fail(400,`A reason is required to ignore ${ignored.name}.`);}
+    const saved=saveMappingDraft(adapterId,body);if(!saved)throw fail(404,'Adapter not found.');return{draft:saved,savedAt:new Date().toISOString()};
   });
 }

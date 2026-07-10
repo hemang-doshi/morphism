@@ -18,6 +18,8 @@
     "@fastify/swagger": "latest",
     "@morphism/database": "workspace:*",
     "@morphism/domain": "workspace:*",
+    "@morphism/contract": "workspace:*",
+    "@morphism/matcher": "workspace:*",
     "@morphism/parsers": "workspace:*",
     "@morphism/schema": "workspace:*",
     "@morphism/security": "workspace:*",

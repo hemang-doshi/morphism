@@ -4,7 +4,7 @@ Last updated: 2026-07-10
 
 ## Current position
 
-Milestones 0–3 are complete. Milestone 4 — Mapping Studio and deterministic suggestions is next.
+Milestones 0–4 are complete. Milestone 5 — BYOK AI control plane is next.
 
 ## Completed
 
@@ -37,18 +37,21 @@ Milestones 0–3 are complete. Milestone 4 — Mapping Studio and deterministic 
 - Source profiles expose searchable quality/privacy views, masked samples, field statistics, and audited reviewed type, description, sensitivity, and never-share overrides.
 - Target schemas can be defined from JSON Schema, representative JSON, or a synchronized visual builder; nested objects, constraints, local references, schema versioning, and explicit V1 array rejection are implemented.
 - A deterministic canonical project with a 20,000-row × 38-field profile and 31-leaf target schema is seeded idempotently on local startup.
+- Evidence-weighted deterministic matching combines normalized names, abbreviations, semantic pairs, type/pattern/domain compatibility, and target-scoped approved memory.
+- The signature three-column Mapping Studio provides independently virtualized source/target lists, accessible SVG connector cards, search, coverage and issue rails, manual one-to-many/many-to-one mapping, validated AST editing, mapping states, approvals, locks, ignore reasons, and debounced local autosave.
+- Undo/redo, reversible/lossy indicators, deterministic confidence evidence, and organisation/target-schema-scoped mapping memory with aliases and approved transformations are implemented.
+- Mapping contract states and suggestion provenance are now portable contract fields; ADR-0004 records the evidence and memory model.
 
 ## Current work
 
-- Build the three-column Mapping Studio, deterministic matcher, transform editor, mapping state workflow, undo/redo, and mapping memory.
+- Build the explicit BYOK AI control plane, provider configuration, privacy preview, redaction/minimization, structured proposal validation, provenance, budgets, and failure behavior.
 
 ## Remaining milestones
 
-1. BYOK AI control plane.
-2. Preview, validation, reconciliation, and tests.
-3. Versions, approvals, audit, and drift.
-4. Execution, compiler, export, and CLI.
-5. Hardening and release.
+1. Preview, validation, reconciliation, and tests.
+2. Versions, approvals, audit, and drift.
+3. Execution, compiler, export, and CLI.
+4. Hardening and release.
 
 ## Blockers
 
@@ -101,6 +104,17 @@ Milestone 3 evidence (2026-07-10):
 - SQLite showed the source as `ready` with temporary retention and no encrypted path; `.morphism/temp` contained no uploaded raw file after profiling.
 - Browser verification round-tripped representative JSON → visual fields → representative JSON → persisted JSON Schema version, then exercised source-field description/privacy controls.
 - Playwright semantic and visual inspection covered canonical dashboard/project/setup/profile screens plus fresh upload states in light and dark themes; final console inspection returned zero errors.
+- `pnpm audit --prod`: no known vulnerabilities.
+
+Milestone 4 evidence (2026-07-10):
+
+- `pnpm check`: lint, strict typecheck, 37 automated tests, and all 15 production package/application builds passed.
+- Matcher tests cover semantic scoring, approved memory, alias-based AST field rewriting, and two identical 500×500 suggestion runs; the scale test completed in 1.6 seconds in the full gate.
+- Repository tests verify target-scoped memory, aliases, and idempotent approval counting. API tests verify heuristic generation, strict mapping-schema persistence, and mandatory ignore reasons for identifier-like fields.
+- Browser verification ran the canonical 38→31 matcher, observed all confidence states and evidence, manually replaced a suggestion with a two-source `coalesce`, and exercised undo and redo.
+- Approving and locking decisions persisted transformations and aliases in mapping memory; a subsequent matcher run reused `product.sku` memory at 0.995 confidence.
+- TanStack Virtual rendered only the visible/overscan rows in both independent field lists; accessible snapshots retained labelled listbox, option, connector, transformation, and status controls.
+- Playwright visual inspection covered populated Mapping Studio in light and dark themes at 1440×1000; final console inspection returned zero errors and warnings.
 - `pnpm audit --prod`: no known vulnerabilities.
 
 ## Requirement coverage
