@@ -177,6 +177,54 @@ export const aiCalls = sqliteTable('ai_calls', {
   createdAt: text('created_at').notNull(),
 });
 
+export const clarificationItems = sqliteTable('clarification_items', {
+  id: text('id').primaryKey(),
+  contractVersionId: text('contract_version_id')
+    .notNull()
+    .references(() => contractVersions.id),
+  mappingRuleId: text('mapping_rule_id'),
+  question: text('question').notNull(),
+  reason: text('reason').notNull(),
+  contextJson: text('context_json').notNull(),
+  responseSchemaJson: text('response_schema_json').notNull(),
+  sensitivity: text('sensitivity').notNull(),
+  answerJson: text('answer_json'),
+  status: text('status').notNull(),
+  createdBy: text('created_by')
+    .notNull()
+    .references(() => users.id),
+  answeredByLabel: text('answered_by_label'),
+  createdAt: text('created_at').notNull(),
+  answeredAt: text('answered_at'),
+});
+
+export const approvals = sqliteTable('approvals', {
+  id: text('id').primaryKey(),
+  contractVersionId: text('contract_version_id')
+    .notNull()
+    .references(() => contractVersions.id),
+  actorId: text('actor_id')
+    .notNull()
+    .references(() => users.id),
+  actorRole: text('actor_role').notNull(),
+  decision: text('decision').notNull(),
+  comment: text('comment').notNull(),
+  contractChecksum: text('contract_checksum').notNull(),
+  selfApproval: integer('self_approval', { mode: 'boolean' }).notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
+export const authSessions = sqliteTable('auth_sessions', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: text('expires_at').notNull(),
+  createdAt: text('created_at').notNull(),
+  lastSeenAt: text('last_seen_at').notNull(),
+});
+
 export const systemState = sqliteTable('system_state', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),

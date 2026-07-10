@@ -39,3 +39,15 @@ Controls and verification fixtures are expanded with the owning milestone. No ex
 | Automatic semantic authority | Model confidence contributes at most 20%. AI may return only suggested/clarification/invalid proposals. The response is held outside the contract until a distinct user action, and it can never create an approved mapping. | Ambiguous-price API acceptance test verifies `needs_clarification` and unchanged draft. |
 | Silent fallback or uncontrolled spend | Provider, model, endpoint host, maximum tokens, timeout, configured pricing estimate, and retention warning are shown before send. Failures do not fall back. | Unit/API failure paths and Privacy Preview browser evidence. |
 | Sensitive prompt/response history | The AI ledger retains fingerprints, counts, token/cost metadata, status, and provider provenance only. Raw prompts and raw responses are not stored. AI history has an independent explicit deletion control. | Repository/API inspection and Privacy Console browser evidence. |
+
+## Governance and local identity controls
+
+| Threat | Control | Verification |
+|---|---|---|
+| Draft changed after approval | Approval records bind to the canonical assembled-contract checksum; publication accepts only current-checksum decisions and re-runs all blocking gates. | API team and personal publication tests. |
+| Published-contract mutation | Publication writes a checksummed immutable row and creates a distinct active draft; prior published rows are never updated. All draft repository mutations resolve through the adapter's active draft ID. | Repository immutability test and drift API acceptance. |
+| Role or raw-data bypass | Team sessions resolve role and raw-data permission in the API pre-handler. Provider, mapping, review, publication, execution/export, and workspace administration have explicit server-side role sets. Source, quality, and AI sample paths require raw-data permission. | Mapper provider denial, mapper publication denial, and reviewer raw-source denial tests. |
+| Password or session disclosure | Salted scrypt password hashes, 256-bit tokens, token hashes at rest, 12-hour expiry, `HttpOnly` and `SameSite=Strict` cookies, and redacted cookie logs. | Login/session repository and API tests. |
+| Silent clarification authority | Offline answers are type/enum validated, retain author/timestamp evidence, and return review-only suggestions without mapping mutation. HTML packets perform no network request. | Governance packet and API import tests. |
+| Permanent reconciliation bypass | Exception reason and decision are audited and stored in the published version; publication clears exceptions from the next draft. | Pipeline and personal-publication API tests. |
+| Audit tampering or spreadsheet injection | Each event hashes its predecessor and immutable content. Reads recompute the full insertion-order chain. CSV cells are quoted and formula-prefixed values are neutralized. | Repository chain test, API audit inspection, and browser Valid indicator. |

@@ -10,3 +10,4 @@ Use `0000-template.md` for new decisions.
 - [ADR-0004: Evidence-weighted mapping suggestions](0004-evidence-weighted-mapping-suggestions.md)
 - [ADR-0005: Explicit BYOK privacy and provider boundary](0005-explicit-byok-privacy-boundary.md)
 - [ADR-0006: Bounded derived preview and shared quality pipeline](0006-bounded-derived-preview-pipeline.md)
+- [ADR-0007: Checksum-bound publication governance](0007-checksum-bound-publication-governance.md)

@@ -252,6 +252,35 @@ describe('deterministic quality pipeline', () => {
     const accepted = acceptFixtureExpected(contract, draftFixture);
     const after = runTestBench(contract, fields, { ...config, fixtures: [accepted] });
     expect(after.every((result) => result.status === 'passed')).toBe(true);
+    const exception = runTestBench(contract, fields, {
+      ...config,
+      fixtures: [accepted],
+      reconciliation: [
+        {
+          id: 'wrong_total',
+          op: 'sum',
+          field: 'pricing.listPriceMinor',
+          expected: 1,
+          severity: 'error',
+        },
+      ],
+      exceptions: [
+        {
+          id: 'rex_test',
+          reconciliation_id: 'wrong_total',
+          reason: 'Supplier-provided opening balance is intentionally excluded.',
+          status: 'approved',
+          requested_by: 'mapper',
+          requested_at: '2026-07-10T00:00:00.000Z',
+          approved_by: 'reviewer',
+          approved_at: '2026-07-10T01:00:00.000Z',
+        },
+      ],
+    });
+    expect(exception.find((result) => result.id === 'core_reconciliation')).toMatchObject({
+      status: 'passed',
+      detail: expect.stringMatching(/version-scoped approved exception/i),
+    });
   });
 
   it('generates review-only deterministic edge cases from rules and transforms', () => {

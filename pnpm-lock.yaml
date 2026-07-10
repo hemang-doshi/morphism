@@ -63,6 +63,9 @@ importers:
       '@morphism/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@morphism/governance':
+        specifier: workspace:*
+        version: link:../../packages/governance
       '@morphism/matcher':
         specifier: workspace:*
         version: link:../../packages/matcher
@@ -202,11 +205,20 @@ importers:
 
   packages/database:
     dependencies:
+      '@morphism/governance':
+        specifier: workspace:*
+        version: link:../governance
       drizzle-orm:
         specifier: latest
         version: 0.45.2(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)
 
   packages/domain: {}
+
+  packages/governance:
+    dependencies:
+      '@morphism/contract':
+        specifier: workspace:*
+        version: link:../contract
 
   packages/matcher:
     dependencies:

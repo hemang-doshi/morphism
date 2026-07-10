@@ -1,37 +1,70 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { contractSchema, mappingSchema } from '@morphism/contract';
-import type { Contract } from '@morphism/contract';
+import type { Contract, JsonValue } from '@morphism/contract';
 import {
   attachTargetSchema,
+  attachSourceToDraft,
+  actorForSession,
+  appendAudit,
+  createAuthSession,
+  createClarification,
+  createDriftDraft,
   clearAIProviderEncryptedSecret,
   createAdapter,
   createAICall,
   createProject,
   createSourceArtifact,
+  deleteAuthSession,
   deleteAIHistory,
   deleteAIProviderConfig,
   deleteProject,
   finishAICall,
   getAdapter,
+  getContractVersion,
   getAIProviderConfig,
   getProject,
   getSourceArtifact,
+  getUserForLogin,
+  getWorkspaceSettings,
+  listAuditEvents,
   listAICalls,
   listAIProviderConfigs,
   listMappingMemory,
   listProjects,
+  listClarifications,
+  listContractApprovals,
+  listContractVersions,
+  listWorkspaceMembers,
+  publishContractVersion,
+  recordContractApproval,
+  requestContractApproval,
+  saveClarificationAnswers,
   saveAIProviderConfig,
   saveMappingDraft,
   saveQualityConfig,
+  saveWorkspaceMember,
+  saveWorkspaceSettings,
   type AIProviderConfigRecord,
+  type WorkspaceActor,
+  type WorkspaceRole,
   updateProject,
   updateSourceField,
   workspaceRoot,
 } from '@morphism/database';
+import {
+  contractChecksum,
+  detectDrift,
+  diffContracts,
+  exportClarificationPacket,
+  recommendVersion,
+  validateClarificationAnswers,
+  type ClarificationItem,
+  type DriftProfile,
+} from '@morphism/governance';
 import { suggestMappings, type MatchSourceField, type MappingMemory } from '@morphism/matcher';
 import { SOURCE_LIMITS } from '@morphism/parsers';
 import {
@@ -72,10 +105,25 @@ import {
   getSessionProviderSecret,
   setSessionProviderSecret,
 } from './provider-secrets.js';
+import {
+  clearSessionCookie,
+  hashPassword,
+  newSessionToken,
+  sessionCookie,
+  sessionTokenFromCookie,
+  sessionTokenHash,
+  verifyPassword,
+} from './auth.js';
 
 const objectBody = { type: 'object', additionalProperties: false } as const;
 const fail = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
+const requestActors = new WeakMap<FastifyRequest, WorkspaceActor>();
+const actor = (request: FastifyRequest): WorkspaceActor => {
+  const value = requestActors.get(request);
+  if (!value) throw fail(401, 'Authentication is required.');
+  return value;
+};
 type TargetMode = 'json_schema' | 'sample' | 'visual';
 
 function normalizeTarget(mode: TargetMode, value: unknown) {
@@ -155,9 +203,11 @@ function qualityConfigFromDraft(draftValue: unknown): QualityConfig {
   const quality = (draft.quality ?? {}) as Record<string, unknown>;
   return {
     failurePolicy:
-      quality.failurePolicy === 'reject' || quality.failurePolicy === 'fail_job'
-        ? quality.failurePolicy
-        : 'quarantine',
+      quality.failure_policy === 'reject' || quality.failure_policy === 'fail_job'
+        ? quality.failure_policy
+        : quality.failurePolicy === 'reject' || quality.failurePolicy === 'fail_job'
+          ? quality.failurePolicy
+          : 'quarantine',
     validations: Array.isArray(draft.validations)
       ? (draft.validations as QualityConfig['validations'])
       : [],
@@ -167,6 +217,9 @@ function qualityConfigFromDraft(draftValue: unknown): QualityConfig {
     fixtures: Array.isArray(quality.fixtures)
       ? (quality.fixtures as QualityConfig['fixtures'])
       : [],
+    exceptions: Array.isArray(quality.reconciliation_exceptions)
+      ? (quality.reconciliation_exceptions as NonNullable<QualityConfig['exceptions']>)
+      : [],
   };
 }
 
@@ -174,8 +227,7 @@ function contractForWorkspace(workspace: NonNullable<ReturnType<typeof getAdapte
   const draft = workspace.draft as Partial<Contract> & { mappings?: Contract['mappings'] };
   const profile = workspace.sources.find((item) => item.status === 'ready' && item.profile)
     ?.profile as
-    | { fingerprint?: string; fields?: Array<{ name: string; inferredType: string }> }
-    | undefined;
+    { fingerprint?: string; fields?: Array<{ name: string; inferredType: string }> } | undefined;
   const target = workspace.target as { checksum?: string; schema_json?: string } | null;
   const targetFields = target?.schema_json
     ? importJsonSchema(JSON.parse(target.schema_json)).fields
@@ -212,6 +264,11 @@ function contractForWorkspace(workspace: NonNullable<ReturnType<typeof getAdapte
         target_schema: true,
       },
     },
+    quality: {
+      failure_policy: qualityConfigFromDraft(workspace.draft).failurePolicy,
+      fixtures: qualityConfigFromDraft(workspace.draft).fixtures,
+      reconciliation_exceptions: qualityConfigFromDraft(workspace.draft).exceptions ?? [],
+    },
     approvals: draft.approvals ?? { policy: 'self', records: [] },
     compatibility: draft.compatibility ?? {},
     provenance: draft.provenance ?? {
@@ -225,6 +282,93 @@ function contractForWorkspace(workspace: NonNullable<ReturnType<typeof getAdapte
   return value;
 }
 
+function permittedRoles(url: string, method: string): WorkspaceRole[] | undefined {
+  if (url.startsWith('/api/v1/auth/logout'))
+    return ['owner', 'admin', 'mapper', 'reviewer', 'operator', 'viewer'];
+  if (url.startsWith('/api/v1/workspace')) return ['owner', 'admin'];
+  if (url.startsWith('/api/v1/ai/')) return ['owner', 'admin'];
+  if (url.includes('/approve')) return ['owner', 'admin', 'reviewer'];
+  if (url.includes('/publish')) return ['owner', 'admin'];
+  if (url.includes('/request-approval')) return ['owner', 'admin', 'mapper'];
+  if (url.includes('/execute') || url.includes('/export')) return ['owner', 'admin', 'operator'];
+  if (url.startsWith('/api/v1/projects')) return ['owner', 'admin'];
+  if (
+    url.includes('/sources') ||
+    url.includes('/target-schema') ||
+    url.includes('/mappings') ||
+    url.includes('/suggestions') ||
+    url.includes('/quality') ||
+    url.includes('/reconciliation-exceptions') ||
+    url.includes('/clarifications') ||
+    url.includes('/drift')
+  )
+    return ['owner', 'admin', 'mapper'];
+  if (method !== 'GET') return ['owner', 'admin'];
+  return undefined;
+}
+
+function effectiveApprovals(
+  approvals: ReturnType<typeof listContractApprovals>,
+  checksum: string,
+): ReturnType<typeof listContractApprovals> {
+  const latest = new Map<string, (typeof approvals)[number]>();
+  for (const approval of approvals.filter((item) => item.contractChecksum === checksum))
+    latest.set(approval.actorId, approval);
+  return [...latest.values()];
+}
+
+function approvalSatisfied(
+  mode: 'personal' | 'team',
+  policy: 'self' | 'one_reviewer' | 'four_eyes',
+  authorId: string,
+  approvals: ReturnType<typeof listContractApprovals>,
+): boolean {
+  const approved = approvals.filter((item) => item.decision === 'approved');
+  if (approvals.some((item) => item.decision === 'rejected')) return false;
+  if (mode === 'personal' || policy === 'self') return approved.some((item) => item.selfApproval);
+  const reviewers = approved.filter((item) =>
+    ['owner', 'admin', 'reviewer'].includes(item.actorRole),
+  );
+  if (policy === 'four_eyes') return reviewers.some((item) => item.actorId !== authorId);
+  return reviewers.some((item) => item.actorId !== authorId);
+}
+
+function clarificationItemsForPacket(
+  records: ReturnType<typeof listClarifications>,
+): ClarificationItem[] {
+  return records.map((item) => ({
+    id: item.id,
+    question: item.question,
+    reason: item.reason,
+    ...(item.mappingRuleId ? { mappingRuleId: item.mappingRuleId } : {}),
+    responseSchema: item.responseSchema as ClarificationItem['responseSchema'],
+    context: item.context as Record<string, JsonValue>,
+    sensitivity: item.sensitivity,
+  })) as ClarificationItem[];
+}
+
+function csvCell(value: string): string {
+  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+function redactSourceRaw<T extends { profile: unknown }>(source: T): T {
+  if (!source.profile || typeof source.profile !== 'object') return source;
+  const profile = source.profile as Record<string, unknown>;
+  const fields = Array.isArray(profile.fields)
+    ? profile.fields.map((field) => {
+        if (!field || typeof field !== 'object') return field;
+        const safe = { ...(field as Record<string, unknown>) };
+        delete safe.maskedSamples;
+        return safe;
+      })
+    : profile.fields;
+  return {
+    ...source,
+    profile: { ...profile, fields, previewRows: [] },
+  };
+}
+
 export type RouteDependencies = {
   runMappingAI: typeof runMappingAI;
   testProviderConnection: typeof testProviderConnection;
@@ -236,6 +380,156 @@ export async function registerRoutes(
 ) {
   const executeMappingAI = dependencies.runMappingAI ?? runMappingAI;
   const executeConnectionTest = dependencies.testProviderConnection ?? testProviderConnection;
+
+  app.post(
+    '/api/v1/auth/login',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['email', 'password'],
+          properties: {
+            email: { type: 'string', minLength: 3, maxLength: 320 },
+            password: { type: 'string', minLength: 12, maxLength: 200 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (getWorkspaceSettings().mode !== 'team')
+        throw fail(409, 'Login is disabled in personal mode.');
+      const body = request.body as { email: string; password: string };
+      const user = getUserForLogin(body.email);
+      if (!user || !verifyPassword(body.password, user.passwordHash))
+        throw fail(401, 'Email or password is incorrect.');
+      const token = newSessionToken();
+      const maxAge = 12 * 60 * 60;
+      createAuthSession(
+        user.id,
+        sessionTokenHash(token),
+        new Date(Date.now() + maxAge * 1000).toISOString(),
+      );
+      return reply.header('set-cookie', sessionCookie(token, maxAge)).send({
+        actor: {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          role: user.role,
+          rawDataAccess: user.rawDataAccess,
+        },
+        expiresInSeconds: maxAge,
+      });
+    },
+  );
+
+  app.addHook('preHandler', async (request) => {
+    if (request.url.startsWith('/api/v1/auth/login')) return;
+    const settings = getWorkspaceSettings();
+    let current: WorkspaceActor | undefined;
+    if (settings.mode === 'personal')
+      current = listWorkspaceMembers().find((item) => item.role === 'owner');
+    else {
+      const token = sessionTokenFromCookie(request.headers.cookie);
+      current = token ? actorForSession(sessionTokenHash(token)) : undefined;
+    }
+    if (!current) throw fail(401, 'Authentication is required.');
+    requestActors.set(request, current);
+    if (
+      !current.rawDataAccess &&
+      (request.url.includes('/sources') ||
+        request.url.includes('/quality') ||
+        request.url.includes('/suggestions'))
+    )
+      throw fail(403, 'Raw-data access is required for this action.');
+    if (request.method === 'GET') return;
+    const roles = permittedRoles(request.url, request.method);
+    if (roles && !roles.includes(current.role))
+      throw fail(403, `${current.role} cannot perform this action.`);
+  });
+
+  app.get('/api/v1/auth/session', async (request) => ({
+    workspace: getWorkspaceSettings(),
+    actor: actor(request),
+  }));
+  app.post('/api/v1/auth/logout', async (request, reply) => {
+    const token = sessionTokenFromCookie(request.headers.cookie);
+    if (token) deleteAuthSession(sessionTokenHash(token));
+    return reply.header('set-cookie', clearSessionCookie()).send({ loggedOut: true });
+  });
+
+  app.get('/api/v1/workspace', async () => ({
+    workspace: getWorkspaceSettings(),
+    members: listWorkspaceMembers(),
+  }));
+  app.patch(
+    '/api/v1/workspace',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['name', 'mode', 'approval'],
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 100 },
+            mode: { enum: ['personal', 'team'] },
+            approval: { enum: ['self', 'one_reviewer', 'four_eyes'] },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const body = request.body as {
+        name: string;
+        mode: 'personal' | 'team';
+        approval: 'self' | 'one_reviewer' | 'four_eyes';
+      };
+      if (body.mode === 'team' && body.approval === 'self')
+        throw fail(400, 'Team mode requires one reviewer or four-eyes approval.');
+      if (body.mode === 'personal' && body.approval !== 'self')
+        throw fail(400, 'Personal mode uses self approval.');
+      try {
+        return saveWorkspaceSettings({ ...body, actorId: actor(request).id });
+      } catch (reason) {
+        throw fail(
+          409,
+          reason instanceof Error ? reason.message : 'Workspace policy could not be changed.',
+        );
+      }
+    },
+  );
+  app.post(
+    '/api/v1/workspace/members',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['email', 'displayName', 'password', 'role', 'rawDataAccess'],
+          properties: {
+            email: { type: 'string', minLength: 3, maxLength: 320 },
+            displayName: { type: 'string', minLength: 1, maxLength: 100 },
+            password: { type: 'string', minLength: 12, maxLength: 200 },
+            role: { enum: ['owner', 'admin', 'mapper', 'reviewer', 'operator', 'viewer'] },
+            rawDataAccess: { type: 'boolean' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const body = request.body as {
+        email: string;
+        displayName: string;
+        password: string;
+        role: WorkspaceRole;
+        rawDataAccess: boolean;
+      };
+      return reply.status(201).send(
+        saveWorkspaceMember({
+          ...body,
+          passwordHash: hashPassword(body.password),
+          actorId: actor(request).id,
+        }),
+      );
+    },
+  );
   app.get(
     '/api/v1/projects',
     { schema: { querystring: { type: 'object', properties: { archived: { type: 'boolean' } } } } },
@@ -347,6 +641,7 @@ export async function registerRoutes(
     const target = result.target as { schema_json?: string } | null;
     return {
       ...result,
+      sources: actor(request).rawDataAccess ? result.sources : result.sources.map(redactSourceRaw),
       targetFields: target?.schema_json
         ? normalizeTarget('json_schema', JSON.parse(target.schema_json)).fields
         : [],
@@ -392,13 +687,14 @@ export async function registerRoutes(
         tempPath,
         mimeType: part.mimetype,
       });
+      attachSourceToDraft(adapterId, artifact.id);
       return reply.status(202).send(artifact);
     },
   );
   app.get('/api/v1/sources/:sourceId', async (request) => {
     const result = getSourceArtifact((request.params as { sourceId: string }).sourceId);
     if (!result) throw fail(404, 'Source artifact not found.');
-    return result;
+    return actor(request).rawDataAccess ? result : redactSourceRaw(result);
   });
   app.patch(
     '/api/v1/sources/:sourceId/fields/:fieldName',
@@ -872,6 +1168,7 @@ export async function registerRoutes(
             validations: { type: 'array', maxItems: 500, items: { type: 'object' } },
             reconciliation: { type: 'array', maxItems: 200, items: { type: 'object' } },
             fixtures: { type: 'array', maxItems: 200, items: { type: 'object' } },
+            exceptions: { type: 'array', maxItems: 200, items: { type: 'object' } },
           },
         },
       },
@@ -881,6 +1178,7 @@ export async function registerRoutes(
       const workspace = getAdapter(adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
       const input = request.body as QualityConfig;
+      input.exceptions ??= qualityConfigFromDraft(workspace.draft).exceptions ?? [];
       for (const fixture of input.fixtures) {
         if (
           typeof fixture.id !== 'string' ||
@@ -903,6 +1201,106 @@ export async function registerRoutes(
       const saved = saveQualityConfig(adapterId, input);
       if (!saved) throw fail(404, 'Adapter not found.');
       return { config: input, savedAt: new Date().toISOString() };
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:contractId/reconciliation-exceptions',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['reconciliationId', 'reason'],
+          properties: {
+            reconciliationId: { type: 'string', minLength: 1, maxLength: 200 },
+            reason: { type: 'string', minLength: 1, maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      const record = getContractVersion(contractId);
+      if (!record || !['draft', 'in_review'].includes(record.status))
+        throw fail(404, 'Mutable contract draft not found.');
+      const workspace = getAdapter(record.adapterId);
+      if (!workspace || workspace.adapter.activeDraftVersionId !== contractId)
+        throw fail(409, 'Exception must belong to the active draft version.');
+      const body = request.body as { reconciliationId: string; reason: string };
+      const config = qualityConfigFromDraft(workspace.draft);
+      if (!config.reconciliation.some((item) => item.id === body.reconciliationId))
+        throw fail(404, 'Reconciliation rule not found.');
+      const exception = {
+        id: `rex_${randomUUID().replaceAll('-', '')}`,
+        reconciliation_id: body.reconciliationId,
+        reason: body.reason,
+        status: 'requested' as const,
+        requested_by: actor(request).id,
+        requested_at: new Date().toISOString(),
+      };
+      saveQualityConfig(record.adapterId, {
+        ...config,
+        exceptions: [...(config.exceptions ?? []), exception],
+      });
+      appendAudit(
+        'reconciliation_exception.requested',
+        'contract_version',
+        contractId,
+        { exceptionId: exception.id, reconciliationId: body.reconciliationId, reasonPresent: true },
+        actor(request).id,
+      );
+      return reply.status(201).send(exception);
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:contractId/reconciliation-exceptions/:exceptionId/approve',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['decision', 'comment'],
+          properties: {
+            decision: { enum: ['approved', 'rejected'] },
+            comment: { type: 'string', minLength: 1, maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const params = request.params as { contractId: string; exceptionId: string };
+      const record = getContractVersion(params.contractId);
+      if (!record || !['draft', 'in_review'].includes(record.status))
+        throw fail(404, 'Mutable contract draft not found.');
+      const workspace = getAdapter(record.adapterId);
+      if (!workspace || workspace.adapter.activeDraftVersionId !== params.contractId)
+        throw fail(409, 'Exception must belong to the active draft version.');
+      const config = qualityConfigFromDraft(workspace.draft);
+      const existing = config.exceptions?.find((item) => item.id === params.exceptionId);
+      if (!existing) throw fail(404, 'Reconciliation exception not found.');
+      const body = request.body as { decision: 'approved' | 'rejected'; comment: string };
+      const updated = {
+        ...existing,
+        status: body.decision,
+        approved_by: actor(request).id,
+        approved_at: new Date().toISOString(),
+      };
+      saveQualityConfig(record.adapterId, {
+        ...config,
+        exceptions: config.exceptions!.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      appendAudit(
+        `reconciliation_exception.${body.decision}`,
+        'contract_version',
+        params.contractId,
+        {
+          exceptionId: updated.id,
+          reconciliationId: updated.reconciliation_id,
+          commentPresent: true,
+        },
+        actor(request).id,
+      );
+      return updated;
     },
   );
   app.post('/api/v1/adapters/:adapterId/quality/fixtures/generate', async (request) => {
@@ -1036,4 +1434,422 @@ export async function registerRoutes(
       return { draft: saved, savedAt: new Date().toISOString() };
     },
   );
+
+  app.get('/api/v1/adapters/:adapterId/versions', async (request) => {
+    const adapterId = (request.params as { adapterId: string }).adapterId;
+    const workspace = getAdapter(adapterId);
+    if (!workspace) throw fail(404, 'Adapter not found.');
+    const versions = listContractVersions(adapterId);
+    const draftRecord = versions.find((item) => item.id === workspace.adapter.activeDraftVersionId);
+    const published = versions.find(
+      (item) => item.id === workspace.adapter.latestPublishedVersionId,
+    );
+    const current = contractForWorkspace(workspace);
+    const previous = published ? contractSchema.safeParse(published.contract) : null;
+    const changes = diffContracts(previous?.success ? (previous.data as Contract) : null, current);
+    const recommendation = recommendVersion(published?.semanticVersion ?? null, changes);
+    const target = workspace.target as { schema_json?: string } | null;
+    const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
+    const profile = source?.profile as { previewRows?: SampledRow[] } | undefined;
+    const targetFields = target?.schema_json
+      ? importJsonSchema(JSON.parse(target.schema_json)).fields
+      : [];
+    const qualityConfig = qualityConfigFromDraft(workspace.draft);
+    const qualityTests = targetFields.length
+      ? runTestBench(current, targetFields, qualityConfig, profile?.previewRows ?? [])
+      : [];
+    const qualityAnalysis =
+      targetFields.length && profile?.previewRows?.length
+        ? analysePreview(current, profile.previewRows, targetFields, qualityConfig)
+        : null;
+    return {
+      versions,
+      review: {
+        draftId: draftRecord?.id,
+        draftChecksum: contractChecksum(current),
+        changes,
+        recommendation,
+        approvals: draftRecord ? listContractApprovals(draftRecord.id) : [],
+        clarifications: draftRecord ? listClarifications(draftRecord.id) : [],
+        quality: {
+          tests: qualityTests,
+          blocking:
+            qualityTests.some((item) => item.blocking && item.status !== 'passed') ||
+            Boolean(qualityAnalysis?.blocking),
+          reconciliation:
+            qualityAnalysis?.reconciliation.map((item) => ({
+              id: item.id,
+              passed: item.passed,
+              severity: item.severity,
+            })) ?? [],
+          exceptions: qualityConfig.exceptions ?? [],
+        },
+      },
+    };
+  });
+
+  app.post('/api/v1/contracts/:contractId/request-approval', async (request) => {
+    const contractId = (request.params as { contractId: string }).contractId;
+    const record = getContractVersion(contractId);
+    if (!record) throw fail(404, 'Contract draft not found.');
+    const workspace = getAdapter(record.adapterId);
+    if (!workspace) throw fail(404, 'Adapter not found.');
+    if (!requestContractApproval(contractId, actor(request).id))
+      throw fail(409, 'Only a mutable draft can enter review.');
+    return {
+      contractId,
+      status: 'in_review',
+      checksum: contractChecksum(contractForWorkspace(workspace)),
+    };
+  });
+
+  app.post(
+    '/api/v1/contracts/:contractId/approve',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['decision', 'comment'],
+          properties: {
+            decision: { enum: ['approved', 'rejected'] },
+            comment: { type: 'string', maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      const body = request.body as { decision: 'approved' | 'rejected'; comment: string };
+      const record = getContractVersion(contractId);
+      if (!record || !['draft', 'in_review'].includes(record.status))
+        throw fail(404, 'Mutable contract draft not found.');
+      const workspace = getAdapter(record.adapterId);
+      if (!workspace) throw fail(404, 'Adapter not found.');
+      if (body.decision === 'rejected' && !body.comment.trim())
+        throw fail(400, 'A rejection reason is required.');
+      const currentActor = actor(request);
+      const settings = getWorkspaceSettings();
+      const selfApproval = settings.mode === 'personal' || record.createdBy === currentActor.id;
+      if (
+        settings.mode === 'team' &&
+        settings.policy.approval === 'four_eyes' &&
+        selfApproval &&
+        body.decision === 'approved'
+      )
+        throw fail(403, 'Four-eyes policy requires an approver other than the draft author.');
+      return recordContractApproval({
+        contractId,
+        actorId: currentActor.id,
+        actorRole: currentActor.role,
+        decision: body.decision,
+        comment: body.comment,
+        contractChecksum: contractChecksum(contractForWorkspace(workspace)),
+        selfApproval,
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:contractId/publish',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['semanticVersion', 'confirmedChange'],
+          properties: {
+            semanticVersion: { type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+$' },
+            confirmedChange: { enum: ['patch', 'minor', 'major'] },
+            overrideReason: { type: 'string', maxLength: 2000 },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      const body = request.body as {
+        semanticVersion: string;
+        confirmedChange: 'patch' | 'minor' | 'major';
+        overrideReason?: string;
+      };
+      const record = getContractVersion(contractId);
+      if (!record || !['draft', 'in_review'].includes(record.status))
+        throw fail(404, 'Mutable contract draft not found.');
+      const workspace = getAdapter(record.adapterId);
+      if (!workspace || workspace.adapter.activeDraftVersionId !== contractId)
+        throw fail(409, 'Only the active draft can be published.');
+      const current = contractForWorkspace(workspace);
+      const versions = listContractVersions(record.adapterId);
+      const latest = versions.find(
+        (item) => item.id === workspace.adapter.latestPublishedVersionId,
+      );
+      const latestParsed = latest ? contractSchema.safeParse(latest.contract) : null;
+      const changes = diffContracts(
+        latestParsed?.success ? (latestParsed.data as Contract) : null,
+        current,
+      );
+      const recommendation = recommendVersion(latest?.semanticVersion ?? null, changes);
+      if (
+        (body.semanticVersion !== recommendation.version ||
+          body.confirmedChange !== recommendation.change) &&
+        !body.overrideReason?.trim()
+      )
+        throw fail(
+          409,
+          'A reason is required to override the recommended semantic version impact.',
+        );
+      if (versions.some((item) => item.semanticVersion === body.semanticVersion))
+        throw fail(409, `Version ${body.semanticVersion} already exists.`);
+      const target = workspace.target as { schema_json?: string } | null;
+      if (!target?.schema_json) throw fail(409, 'Publication requires a target schema.');
+      const targetFields = importJsonSchema(JSON.parse(target.schema_json)).fields;
+      const config = qualityConfigFromDraft(workspace.draft);
+      const tests = runTestBench(current, targetFields, config);
+      const failedTests = tests.filter((item) => item.blocking && item.status !== 'passed');
+      if (failedTests.length)
+        throw fail(
+          409,
+          `Publication blocked by tests: ${failedTests.map((item) => item.name).join(', ')}.`,
+        );
+      const unresolved = (current.target.required_fields ?? []).filter(
+        (field) =>
+          !current.mappings.some(
+            (mapping) => mapping.target === field && mapping.status === 'approved',
+          ),
+      );
+      if (unresolved.length)
+        throw fail(
+          409,
+          `Publication has ${unresolved.length} unresolved required mapping${unresolved.length === 1 ? '' : 's'}.`,
+        );
+      const openClarifications = listClarifications(contractId).filter(
+        (item) => item.status === 'open',
+      );
+      if (openClarifications.length)
+        throw fail(
+          409,
+          `Publication has ${openClarifications.length} unresolved clarification${openClarifications.length === 1 ? '' : 's'}.`,
+        );
+      const draftChecksum = contractChecksum(current);
+      const approvals = effectiveApprovals(listContractApprovals(contractId), draftChecksum);
+      const settings = getWorkspaceSettings();
+      if (!approvalSatisfied(settings.mode, settings.policy.approval, record.createdBy, approvals))
+        throw fail(409, `Approval policy ${settings.policy.approval} is not satisfied.`);
+      const publishedContract: Contract = {
+        ...current,
+        metadata: { ...current.metadata, version: body.semanticVersion, status: 'published' },
+        approvals: {
+          policy: settings.policy.approval,
+          records: approvals
+            .filter((item) => item.decision === 'approved')
+            .map((item) => ({
+              actor: item.actorId,
+              role: item.actorRole,
+              decision: item.decision,
+              timestamp: item.createdAt,
+            })),
+        },
+        compatibility: {
+          ...current.compatibility,
+          recommended_change: recommendation.change,
+          confirmed_change: body.confirmedChange,
+          runtime_major: 1,
+        },
+      };
+      const result = publishContractVersion({
+        contractId,
+        semanticVersion: body.semanticVersion,
+        contract: publishedContract as unknown as Record<string, unknown>,
+        actorId: actor(request).id,
+      });
+      if (!result) throw fail(409, 'Contract publication raced with another change.');
+      return {
+        ...result,
+        recommendation,
+        tests,
+        selfApproved: approvals.some((item) => item.selfApproval),
+      };
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:contractId/clarifications',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['question', 'reason', 'responseSchema', 'context', 'sensitivity'],
+          properties: {
+            mappingRuleId: { type: 'string', maxLength: 200 },
+            question: { type: 'string', minLength: 1, maxLength: 2000 },
+            reason: { type: 'string', minLength: 1, maxLength: 2000 },
+            responseSchema: { type: 'object' },
+            context: { type: 'object' },
+            sensitivity: { enum: ['public', 'internal', 'restricted'] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      const record = getContractVersion(contractId);
+      if (!record || !['draft', 'in_review'].includes(record.status))
+        throw fail(404, 'Mutable contract draft not found.');
+      const body = request.body as {
+        mappingRuleId?: string;
+        question: string;
+        reason: string;
+        responseSchema: { type?: string; enum?: unknown[] };
+        context: Record<string, unknown>;
+        sensitivity: 'public' | 'internal' | 'restricted';
+      };
+      if (!['string', 'number', 'boolean'].includes(body.responseSchema.type ?? ''))
+        throw fail(400, 'Clarification response type must be string, number, or boolean.');
+      return reply.status(201).send(
+        createClarification({
+          contractId,
+          ...(body.mappingRuleId ? { mappingRuleId: body.mappingRuleId } : {}),
+          question: body.question,
+          reason: body.reason,
+          responseSchema: body.responseSchema,
+          context: body.context,
+          sensitivity: body.sensitivity,
+          actorId: actor(request).id,
+        }),
+      );
+    },
+  );
+
+  app.get('/api/v1/contracts/:contractId/clarifications', async (request) =>
+    listClarifications((request.params as { contractId: string }).contractId),
+  );
+
+  app.get('/api/v1/contracts/:contractId/clarifications/export', async (request, reply) => {
+    const contractId = (request.params as { contractId: string }).contractId;
+    const format = ((request.query as { format?: string }).format ?? 'html') as
+      'html' | 'markdown' | 'json';
+    if (!['html', 'markdown', 'json'].includes(format)) throw fail(400, 'Unknown packet format.');
+    const record = getContractVersion(contractId);
+    if (!record) throw fail(404, 'Contract not found.');
+    const items = clarificationItemsForPacket(listClarifications(contractId));
+    appendAudit(
+      'clarification.exported',
+      'contract_version',
+      contractId,
+      { format, itemCount: items.length },
+      actor(request).id,
+    );
+    const media =
+      format === 'html'
+        ? 'text/html'
+        : format === 'markdown'
+          ? 'text/markdown'
+          : 'application/json';
+    return reply
+      .type(`${media}; charset=utf-8`)
+      .send(
+        exportClarificationPacket(
+          String(
+            (record.contract.metadata as { name?: string } | undefined)?.name ??
+              'Morphism clarifications',
+          ),
+          items,
+          format,
+        ),
+      );
+  });
+
+  app.post(
+    '/api/v1/contracts/:contractId/clarifications/import',
+    { schema: { body: { type: 'object', required: ['answers'] } } },
+    async (request) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      const records = listClarifications(contractId);
+      const answers = validateClarificationAnswers(
+        clarificationItemsForPacket(records),
+        request.body,
+      );
+      const saved = saveClarificationAnswers(contractId, answers, actor(request).id);
+      return {
+        clarifications: saved,
+        suggestions: answers.map((answer) => ({
+          clarificationId: answer.id,
+          answer: answer.answer,
+          status: 'suggested',
+          automaticallyApplied: false,
+        })),
+      };
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:contractId/drift',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['sourceArtifactId'],
+          properties: { sourceArtifactId: { type: 'string', minLength: 1 } },
+        },
+      },
+    },
+    async (request) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      const published = getContractVersion(contractId);
+      if (!published || !['published', 'superseded'].includes(published.status))
+        throw fail(404, 'Published contract not found.');
+      if (!published.sourceArtifactId)
+        throw fail(409, 'Published contract has no source profile baseline.');
+      const previous = getSourceArtifact(published.sourceArtifactId);
+      const sourceId = (request.body as { sourceArtifactId: string }).sourceArtifactId;
+      const current = getSourceArtifact(sourceId);
+      if (!previous?.profile || !current?.profile || current.status !== 'ready')
+        throw fail(409, 'Drift requires ready baseline and comparison profiles.');
+      const parsed = contractSchema.parse(published.contract);
+      const report = detectDrift(
+        previous.profile as DriftProfile,
+        current.profile as DriftProfile,
+        [...new Set(parsed.mappings.flatMap((mapping) => mapping.sources))],
+      );
+      const draft = createDriftDraft({
+        publishedContractId: contractId,
+        sourceArtifactId: sourceId,
+        report,
+        actorId: actor(request).id,
+      });
+      if (!draft) throw fail(409, 'Published contract changed before drift analysis completed.');
+      return { report, draft, publishedUnchanged: contractChecksum(parsed) === published.checksum };
+    },
+  );
+
+  app.get('/api/v1/audit', async (request, reply) => {
+    const query = request.query as {
+      action?: string;
+      subjectId?: string;
+      before?: string;
+      limit?: string;
+      format?: 'json' | 'csv';
+    };
+    const result = listAuditEvents({
+      ...(query.action ? { action: query.action } : {}),
+      ...(query.subjectId ? { subjectId: query.subjectId } : {}),
+      ...(query.before ? { before: query.before } : {}),
+      limit: Math.min(500, Math.max(1, Number(query.limit ?? 100))),
+    });
+    if (query.format !== 'csv') return result;
+    const rows = [
+      ['id', 'created_at', 'actor_id', 'action', 'subject_type', 'subject_id', 'metadata_json'],
+      ...result.events.map((event) => [
+        event.id,
+        event.createdAt,
+        event.actorId,
+        event.action,
+        event.subjectType,
+        event.subjectId,
+        JSON.stringify(event.metadata),
+      ]),
+    ];
+    return reply
+      .type('text/csv; charset=utf-8')
+      .send(rows.map((row) => row.map(csvCell).join(',')).join('\r\n'));
+  });
 }

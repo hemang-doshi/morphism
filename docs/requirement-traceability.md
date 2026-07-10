@@ -14,10 +14,10 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | Reconciliation | FR-REC-001…003 | 1, 6–7 | Exact checks and builder | Pipeline tests and browser journey | Checks verified; exception ownership due M7 |
 | Test generation | FR-TST-001…006 | 6–7 | Test Bench, explicit golden acceptance, edge suggestions | Pipeline/API tests and browser journey | Verified except publication gate (M7) |
 | Execution | FR-EXE-001…010 | 8 | — | — | Planned |
-| Versioning and drift | FR-VER-001…011 | 7 | — | — | Planned |
-| Roles and approvals | FR-RBAC-001…009 | 7 | — | — | Planned |
-| Clarification | FR-CLR-001…007 | 4, 7 | — | — | Planned |
-| Auditability | FR-AUD-001…005 | 7 | — | — | Planned |
+| Versioning and drift | FR-VER-001…011 | 7 | Immutable versions, typed diff/recommendation, profile drift drafts | Governance/repository/API tests and browser review | Verified |
+| Roles and approvals | FR-RBAC-001…009 | 7 | Personal/team identity, roles, raw permission, checksum approvals, publication gates | Repository/API tests and team UI | Verified |
+| Clarification | FR-CLR-001…007 | 4, 7 | Version-scoped evidence and offline HTML/Markdown/JSON packets | Governance/API tests and review UI | Verified |
+| Auditability | FR-AUD-001…005 | 7 | Insertion-order SHA-256 chain, timeline, JSON/CSV export | Repository/API tests and browser timeline | Verified |
 | Canonical acceptance | AC-001…026 | 0–9 | — | — | Planned |
 
 ## Foundation evidence
@@ -47,11 +47,11 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | FR-VAL-004 actionable error reports | `ValidationIssue` row/field/rule/value/message/remediation | `validation.test.ts` | Verified |
 | FR-VAL-005 sensitive masking | `ValidationOptions.rawDataPermission/sensitiveFields` | Masked and permitted-value tests | Verified |
 | FR-REC-001 blocking/informational checks | Reconciliation severity model | `reconciliation.test.ts` | Verified |
-| FR-REC-002 reason and approval for exceptions | Contract approval model supports records; exception entity due M7 | — | Partial, due M7 |
-| FR-REC-003 version-scoped exceptions | Contract-version ownership due M7 | — | Planned M7 |
+| FR-REC-002 reason and approval for exceptions | Reasoned reconciliation-exception request and separate decision | Pipeline/API tests | Verified |
+| FR-REC-003 version-scoped exceptions | Published quality snapshot retains approved exception; next draft clears it | Personal publication API test | Verified |
 | FR-TST-001 publishable test definitions | Contract fixtures and mandatory test requirements | Canonical contract round-trip/CLI deterministic rerun | Core implemented; publication gate due M7 |
 | FR-TST-005 golden updates explicit | Golden fixture is a reviewed repository artifact; no update code path | CLI compares without mutation | Core verified; audited accept action due M6 |
-| FR-TST-006 blocking tests gate publication | Test results available; publication gate due M7 | — | Planned M7 |
+| FR-TST-006 blocking tests gate publication | Publication re-runs Test Bench and rejects blocking results | Personal/team API tests | Verified |
 | AC-009 mapping completion core | Required target list and mapping model | Canonical contract maps all required core targets | Core verified; UI due M4 |
 | AC-011 validation core | Required/minimum/enum/uniqueness runtime | Validation tests | Core verified; full canonical XLSX due M6 |
 | AC-012 quarantine core | `partitionRows` and CLI classification | CLI golden execution | Core verified; full job/report due M6/M8 |
@@ -87,10 +87,10 @@ Every functional requirement and acceptance criterion will have at least one Giv
 | Requirement | Implementation | Verification | Status |
 |---|---|---|---|
 | FR-PROJ-001, 002, 004, 006 | SQLite repositories, API routes, dashboard/project modals, active draft creation, hash-chained deletion audit | Repository/API tests and browser create flow | Verified |
-| FR-PROJ-003 | One active draft ID per adapter; immutable published-version model | Repository test | Draft invariant verified; publication due M7 |
+| FR-PROJ-003 | One active draft ID per adapter and immutable checksummed published versions | Repository/API tests | Verified |
 | FR-PROJ-005 | Portable project bundle | — | Planned M8 |
 | FR-TGT-001…006 | `packages/schema`, normalization API, three-mode synchronized editor, reusable/versioned target rows | Schema/API tests and browser visual round-trip | Verified |
-| FR-TGT-007 | Affected-mapping analysis and forced new draft | — | Planned M7 |
+| FR-TGT-007 | Typed target diff and breaking drift-created draft | Governance/API tests | Verified |
 | AC-004 target import | Canonical 31-leaf target schema seed plus JSON Schema/sample/visual input modes | Schema tests and browser save | Verified |
 | AC-024 raw-file privacy UI | Temporary upload path, worker deletion, explicit encrypted-retention gate | Live upload left no temporary/raw retained file | Verified for local ingestion |
 
@@ -133,11 +133,36 @@ Every functional requirement and acceptance criterion will have at least one Giv
 | FR-PRV-005, 006 | Golden comparison plus issue/sample-kind/mapping-rule filters and bounded paging | API integration and browser inspection | Verified |
 | FR-VAL-001…005 | Target-schema/custom rule builder, severity, exact decimal checks, three failure policies, masked issue values | Validation/pipeline tests and browser builder | Verified |
 | FR-REC-001 | Row count, sum, null/unique count, extrema, and identifier hash with exact/absolute/percentage tolerance | Reconciliation and pipeline tests; browser builder | Verified |
-| FR-REC-002, 003 | Reconciliation results are blocking/informational; exception approval/version ownership | Core result verified; exception workflow due M7 | Partial |
+| FR-REC-002, 003 | Reconciliation results plus reasoned, approved, version-scoped exception workflow | Pipeline and personal publication API tests | Verified |
 | FR-TST-001…004 | Fixture Test Bench for completeness, transform, schema/custom validation, reconciliation, deterministic rerun, golden diff, and generated edge suggestions | Pipeline/API tests and browser Test Bench | Verified |
 | FR-TST-005 | Phrase-gated expected-output acceptance with no implicit mutation | API rejection/acceptance assertions | Verified |
-| FR-TST-006 | Blocking result model | Test Bench test; publication enforcement due M7 | Partial |
+| FR-TST-006 | Blocking result model and publication enforcement | Test Bench and publication API tests | Verified |
 | AC-010 preview | Canonical bounded masked samples, partial targets, field lineage, and per-row errors | Browser light/dark journey | Verified |
 | AC-011, 012 validation/quarantine | Canonical invalid fixture covers missing SKU, negative price, impossible date, duplicate barcode, unknown enum, malformed weight; 1 accepted and 6 invalid | Pipeline automated test under quarantine/reject/fail-job | Verified |
 | AC-013 reconciliation | Input balance and accepted price sum of 10,000 with absolute zero tolerance | Pipeline automated test | Verified |
 | AC-014 Test Bench | Completeness, transform, schema/custom validation, reconciliation, rerun, and golden guard | Pipeline/API tests and browser journey | Verified |
+
+## Governance, clarification, and drift evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-VER-001, 002, 006, 011 | Active mutable draft IDs, canonical checksummed published rows, new draft on publication/drift, addressable historical versions | Repository immutability and API publication/drift tests | Verified |
+| FR-VER-003…005 | `@morphism/governance` typed source/target/mapping/transform/validation/test/approval/metadata diff and patch/minor/major recommendation with explicit human confirmation | Governance tests and Review & Publish browser page | Verified |
+| FR-VER-007…010 | Profile comparison, review-only likely rename, mapped removal/type blockers, closed-enum blocker, null-rate evidence | Governance test, `pnpm verify:drift`, and API drift draft | Verified |
+| FR-RBAC-001…003 | API pre-handler role matrix, independent raw permission, owner/admin provider gate, local sessions | Team API denial tests and Team & Roles UI | Verified |
+| FR-RBAC-004, 005 | Contract-checksum-bound approvals become stale on changes; rejection comment required | API/repository paths | Verified |
+| FR-RBAC-006 | Publication re-runs Test Bench and rejects unresolved required mappings, open clarifications, stale/insufficient approval, or invalid semantic confirmation | Personal/team API publication acceptance | Verified |
+| FR-RBAC-007…009 | One-reviewer and four-eyes policy, independent approver, whole-contract approval with mapping decisions retained as evidence | Team API flow and governance repository test | Verified |
+| FR-CLR-001, 002 | Manual/AI-ready clarification entity with question, reason, mapping, schema, selected context, and sensitivity | Repository/API tests and review form | Verified |
+| FR-CLR-003, 004 | Standalone JSON, Markdown, and offline HTML packet; HTML downloads completed answer JSON without a server | Governance tests and API/browser export | Verified |
+| FR-CLR-005, 006, 007 | Imported typed answers retain exact evidence and create suggestions only; hosted links intentionally absent | API import acceptance | Verified |
+| FR-AUD-001…004 | Append-only insertion-order hash chain, no event deletion, explicit project destructive flow, reference/hash/masked metadata | Repository chain and API audit tests | Verified |
+| FR-AUD-005 | Filtered JSON and formula-neutralized quoted CSV export | Audit API and timeline links | Verified |
+| FR-REC-002, 003 | Reasoned, separately approved reconciliation exceptions embedded in one published version and cleared from its next draft | Pipeline and personal publication API tests | Verified |
+| FR-TST-006 | Blocking Test Bench results enforced again by publication | Personal/team API publication tests | Verified |
+| FR-TGT-007 | Target/source semantic changes appear in affected diff; breaking drift creates a fresh draft | Governance diff/drift tests | Verified |
+| AC-015 | Mapper request, independent reviewer approval, owner publication; mapper cannot publish | Team API acceptance | Verified |
+| AC-016, 017 | Personal owner self-approval visibly marked; `1.0.0` immutable with checksum | Personal API acceptance | Verified |
+| AC-020, 021 | Generated V2 XLSX reports rename, enum, removed/added field, weight type, barcode null shift and preserves published checksum | Drift script and API acceptance | Verified |
+| AC-022 | Offline HTML opens independently and exports valid response JSON | Governance/API test and browser link | Verified |
+| AC-023 | Audit contains source, AI, mapping, test/quality, approval, publication, clarification, and drift evidence | API/browser audit; execution/export events due M8 | Partial, due M8 |

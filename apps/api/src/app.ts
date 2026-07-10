@@ -19,6 +19,7 @@ export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
   await app.register(cors, {
     origin: [/^http:\/\/(localhost|127\.0\.0\.1):3000$/],
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+    credentials: true,
   });
   await app.register(multipart, {
     limits: { fileSize: 100 * 1024 * 1024, files: 1, fields: 4, parts: 5, headerPairs: 100 },

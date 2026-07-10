@@ -19,6 +19,7 @@
     "@morphism/database": "workspace:*",
     "@morphism/domain": "workspace:*",
     "@morphism/contract": "workspace:*",
+    "@morphism/governance": "workspace:*",
     "@morphism/matcher": "workspace:*",
     "@morphism/parsers": "workspace:*",
     "@morphism/pipeline": "workspace:*",

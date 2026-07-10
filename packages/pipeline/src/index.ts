@@ -26,6 +26,7 @@ export type QualityConfig = {
   validations: Contract['validations'];
   reconciliation: Contract['reconciliation'];
   fixtures: QualityFixture[];
+  exceptions?: NonNullable<Contract['quality']>['reconciliation_exceptions'];
 };
 export type PreviewResult = {
   rows: Array<{
@@ -190,9 +191,16 @@ export function analysePreview(
     warnings: issues.filter((issue) => issue.severity === 'warning').length,
   };
   const reconciliation = reconcile(validationContract, counts, acceptedRows);
+  const approvedExceptions = new Set(
+    (config.exceptions ?? [])
+      .filter((item) => item.status === 'approved')
+      .map((item) => item.reconciliation_id),
+  );
   const blocking =
     issues.some((issue) => issue.severity === 'error') ||
-    reconciliation.some((item) => item.severity === 'error' && !item.passed);
+    reconciliation.some(
+      (item) => item.severity === 'error' && !item.passed && !approvedExceptions.has(item.id),
+    );
   return { rows, counts, issues, reconciliation, blocking, policy: config.failurePolicy };
 }
 
@@ -286,13 +294,23 @@ export function runTestBench(
       { input: fixture.input.length, accepted: execution.output.length, rejected: 0 },
       execution.output,
     );
+    const approvedExceptions = new Set(
+      (config.exceptions ?? [])
+        .filter((item) => item.status === 'approved')
+        .map((item) => item.reconciliation_id),
+    );
+    const reconciliationPassed = rec.every(
+      (item) => item.passed || item.severity === 'info' || approvedExceptions.has(item.id),
+    );
     results.push({
       id: `${fixture.id}_reconciliation`,
       name: `${fixture.name} · reconciliation`,
-      status: rec.every((item) => item.passed || item.severity === 'info') ? 'passed' : 'failed',
+      status: reconciliationPassed ? 'passed' : 'failed',
       blocking: true,
-      detail: rec.every((item) => item.passed || item.severity === 'info')
-        ? 'All blocking reconciliations pass.'
+      detail: reconciliationPassed
+        ? approvedExceptions.size
+          ? 'Blocking reconciliations pass or have a version-scoped approved exception.'
+          : 'All blocking reconciliations pass.'
         : 'A blocking reconciliation failed.',
       actual: rec,
     });

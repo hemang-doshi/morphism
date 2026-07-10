@@ -256,6 +256,9 @@ export default function QualityWorkbench({ params }: { params: Promise<{ adapter
                   {data.analysis.blocking ? 'Blocking issues remain' : 'Quality gate ready'}
                 </span>
                 {busy && <small>{busy}</small>}
+                <a className="button secondary" href={`/adapters/${adapterId}/review`}>
+                  Review & publish →
+                </a>
               </div>
             </header>
             <section className="quality-metrics">

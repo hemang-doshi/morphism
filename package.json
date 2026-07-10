@@ -13,6 +13,7 @@
     "morphism": "tsx apps/cli/src/main.ts",
     "benchmark:profile": "tsx scripts/benchmark-profile.ts",
     "benchmark:canonical": "tsx scripts/benchmark-canonical-xlsx.ts",
+    "verify:drift": "tsx scripts/verify-canonical-drift.ts",
     "build": "turbo build",
     "typecheck": "turbo typecheck && tsc -p tsconfig.scripts.json --noEmit",
     "lint": "eslint scripts examples/supplier-catalogue/generate.ts && turbo lint",

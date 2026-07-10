@@ -59,6 +59,11 @@ export type Contract = {
   validations: Array<{ id: string; target?: string; rule: ValidationRule; severity: 'error' | 'warning'; message?: string }>;
   reconciliation: Array<{ id: string; op: 'row_count' | 'null_count' | 'unique_count' | 'sum' | 'minimum' | 'maximum' | 'identifier_hash'; field?: string; expectation?: string; expected?: string | number; tolerance?: { type: 'absolute' | 'percentage'; value: string | number }; severity: 'error' | 'info' }>;
   tests: { fixtures: Array<{ input: string; expected: string }>; requirements: { deterministic_rerun: boolean; mapping_completeness: boolean; target_schema?: boolean } };
+  quality?: {
+    failure_policy: 'quarantine' | 'reject' | 'fail_job';
+    fixtures: Array<{ id: string; name: string; input: Row[]; expected?: Array<Record<string, JsonValue>>; origin: 'golden' | 'generated' | 'manual'; accepted: boolean; rationale?: string }>;
+    reconciliation_exceptions: Array<{ id: string; reconciliation_id: string; reason: string; status: 'requested' | 'approved' | 'rejected'; requested_by: string; requested_at: string; approved_by?: string; approved_at?: string }>;
+  };
   approvals: { policy: 'self' | 'one_reviewer' | 'four_eyes'; records: Array<{ actor: string; role: string; decision: 'approved' | 'rejected'; timestamp: string }> };
   compatibility: { recommended_change?: 'patch' | 'minor' | 'major'; confirmed_change?: 'patch' | 'minor' | 'major'; runtime_major?: number };
   provenance: { generated_by: string; application_version: string; ai?: { suggestions_used: boolean; calls: Array<{ provider: string; model: string; prompt_template: string; context_fingerprint: string; response_fingerprint: string }> } };

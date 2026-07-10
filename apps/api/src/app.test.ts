@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createSourceArtifact, migrateDatabase, openDatabase } from '@morphism/database';
+import {
+  attachSourceToDraft,
+  createSourceArtifact,
+  migrateDatabase,
+  openDatabase,
+} from '@morphism/database';
 import type { AIResponse } from '@morphism/provider-sdk';
 
 import { buildApp } from './app.js';
@@ -464,6 +469,534 @@ describe('local API foundation', () => {
         metadata: expect.objectContaining({ rawValuesIncluded: false }),
       }),
     ]);
+    await app.close();
+  });
+
+  it('enforces team roles and publishes only after reviewer approval while preserving the version', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-governance-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+    const app = await buildApp();
+
+    const project = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/projects',
+        payload: { name: 'Governed catalogue' },
+      })
+    ).json() as { id: string };
+    const adapter = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${project.id}/adapters`,
+        payload: { name: 'Products' },
+      })
+    ).json() as { id: string; activeDraftVersionId: string };
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/adapters/${adapter.id}/target-schema`,
+          payload: {
+            name: 'Marketplace',
+            mode: 'json_schema',
+            value: {
+              type: 'object',
+              required: ['product'],
+              properties: {
+                product: {
+                  type: 'object',
+                  required: ['sku'],
+                  properties: { sku: { type: 'string' } },
+                },
+              },
+            },
+          },
+        })
+      ).statusCode,
+    ).toBe(201);
+    const source = createSourceArtifact({
+      adapterId: adapter.id,
+      filename: 'catalogue.json',
+      format: 'json',
+      checksum: 'sha256:catalogue-v1',
+      sizeBytes: 20,
+      retain: false,
+      tempPath: join(home, 'catalogue.json'),
+      mimeType: 'application/json',
+    });
+    const { sqlite } = openDatabase();
+    sqlite
+      .prepare(
+        "UPDATE source_artifacts SET status='ready',row_count=1,field_count=1,profile_json=? WHERE id=?",
+      )
+      .run(
+        JSON.stringify({
+          fingerprint: 'sha256:profile-v1',
+          rowCount: 1,
+          fieldCount: 1,
+          fields: [
+            {
+              name: 'item_code',
+              inferredType: 'string',
+              nullPercentage: 0,
+              candidateIdentifier: true,
+              candidateEnum: false,
+              commonValues: [{ value: 'SKU-1', count: 1 }],
+              sensitiveKinds: [],
+              neverShareable: false,
+            },
+          ],
+          previewRows: [{ index: 0, kinds: ['representative'], values: { item_code: 'SKU-1' } }],
+        }),
+        source.id,
+      );
+    sqlite.close();
+    attachSourceToDraft(adapter.id, source.id);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/adapters/${adapter.id}/mappings`,
+          payload: {
+            mappings: [
+              {
+                id: 'sku',
+                target: 'product.sku',
+                sources: ['item_code'],
+                transform: { op: 'identity', input: { op: 'field', name: 'item_code' } },
+                status: 'approved',
+                locked: true,
+                reversible: 'full',
+              },
+            ],
+            ignoredSources: [],
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/adapters/${adapter.id}/quality`,
+          payload: {
+            failurePolicy: 'quarantine',
+            validations: [],
+            reconciliation: [],
+            fixtures: [
+              {
+                id: 'golden',
+                name: 'Golden row',
+                input: [{ item_code: 'SKU-1' }],
+                expected: [{ product: { sku: 'SKU-1' } }],
+                origin: 'golden',
+                accepted: true,
+              },
+            ],
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const clarification = await app.inject({
+      method: 'POST',
+      url: `/api/v1/contracts/${adapter.activeDraftVersionId}/clarifications`,
+      payload: {
+        mappingRuleId: 'sku',
+        question: 'Is item_code the canonical SKU?',
+        reason: 'The supplier must confirm identifier semantics.',
+        responseSchema: { type: 'boolean' },
+        context: { field: 'item_code', sample: '<IDENTIFIER>' },
+        sensitivity: 'internal',
+      },
+    });
+    expect(clarification.statusCode).toBe(201);
+    const clarificationId = clarification.json().id as string;
+    const packet = await app.inject({
+      method: 'GET',
+      url: `/api/v1/contracts/${adapter.activeDraftVersionId}/clarifications/export?format=html`,
+    });
+    expect(packet.statusCode).toBe(200);
+    expect(packet.body).toContain('Export answers as JSON');
+    const imported = await app.inject({
+      method: 'POST',
+      url: `/api/v1/contracts/${adapter.activeDraftVersionId}/clarifications/import`,
+      payload: {
+        answers: [
+          {
+            id: clarificationId,
+            answer: true,
+            authorLabel: 'Supplier operations',
+            answeredAt: '2026-07-10T12:00:00.000Z',
+          },
+        ],
+      },
+    });
+    expect(imported.statusCode).toBe(200);
+    expect(imported.json()).toMatchObject({
+      suggestions: [
+        { clarificationId, answer: true, status: 'suggested', automaticallyApplied: false },
+      ],
+    });
+
+    const members = [
+      {
+        email: 'owner@morphism.local',
+        displayName: 'Local owner',
+        password: 'owner-password-2026',
+        role: 'owner',
+        rawDataAccess: true,
+      },
+      {
+        email: 'mapper@example.test',
+        displayName: 'Mapper',
+        password: 'mapper-password-2026',
+        role: 'mapper',
+        rawDataAccess: true,
+      },
+      {
+        email: 'reviewer@example.test',
+        displayName: 'Reviewer',
+        password: 'reviewer-password-2026',
+        role: 'reviewer',
+        rawDataAccess: false,
+      },
+    ];
+    for (const member of members)
+      expect(
+        (await app.inject({ method: 'POST', url: '/api/v1/workspace/members', payload: member }))
+          .statusCode,
+      ).toBe(201);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: '/api/v1/workspace',
+          payload: { name: 'Team workspace', mode: 'team', approval: 'one_reviewer' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/projects' })).statusCode).toBe(401);
+
+    const login = async (email: string, password: string) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email, password },
+      });
+      expect(response.statusCode).toBe(200);
+      return String(response.headers['set-cookie']).split(';')[0]!;
+    };
+    const mapperCookie = await login('mapper@example.test', 'mapper-password-2026');
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/ai/providers',
+          headers: { cookie: mapperCookie },
+          payload: { provider: 'openai', model: 'test', privacyAcknowledged: true },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/contracts/${adapter.activeDraftVersionId}/request-approval`,
+          headers: { cookie: mapperCookie },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/contracts/${adapter.activeDraftVersionId}/publish`,
+          headers: { cookie: mapperCookie },
+          payload: { semanticVersion: '1.0.0', confirmedChange: 'major' },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    const reviewerCookie = await login('reviewer@example.test', 'reviewer-password-2026');
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/sources/${source.id}`,
+          headers: { cookie: reviewerCookie },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/contracts/${adapter.activeDraftVersionId}/approve`,
+          headers: { cookie: reviewerCookie },
+          payload: { decision: 'approved', comment: 'Checks and mappings reviewed.' },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const ownerCookie = await login('owner@morphism.local', 'owner-password-2026');
+    const publication = await app.inject({
+      method: 'POST',
+      url: `/api/v1/contracts/${adapter.activeDraftVersionId}/publish`,
+      headers: { cookie: ownerCookie },
+      payload: { semanticVersion: '1.0.0', confirmedChange: 'major' },
+    });
+    expect(publication.statusCode).toBe(200);
+    expect(publication.json()).toMatchObject({
+      published: { status: 'published', semanticVersion: '1.0.0' },
+      selfApproved: false,
+    });
+    const publishedChecksum = publication.json().published.checksum as string;
+    const versions = await app.inject({
+      method: 'GET',
+      url: `/api/v1/adapters/${adapter.id}/versions`,
+      headers: { cookie: reviewerCookie },
+    });
+    expect(versions.statusCode).toBe(200);
+    expect(versions.json().versions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: adapter.activeDraftVersionId,
+          status: 'published',
+          checksum: publishedChecksum,
+        }),
+        expect.objectContaining({ status: 'draft' }),
+      ]),
+    );
+    const audit = await app.inject({
+      method: 'GET',
+      url: '/api/v1/audit',
+      headers: { cookie: reviewerCookie },
+    });
+    expect(audit.statusCode).toBe(200);
+    expect(audit.json()).toMatchObject({ chainValid: true });
+    expect(audit.json().events.map((event: { action: string }) => event.action)).toEqual(
+      expect.arrayContaining(['approval.requested', 'approval.approved', 'contract.published']),
+    );
+
+    const v2Source = createSourceArtifact({
+      adapterId: adapter.id,
+      filename: 'catalogue-v2.json',
+      format: 'json',
+      checksum: 'sha256:catalogue-v2',
+      sizeBytes: 30,
+      retain: false,
+      tempPath: join(home, 'catalogue-v2.json'),
+      mimeType: 'application/json',
+    });
+    const v2Database = openDatabase();
+    v2Database.sqlite
+      .prepare(
+        "UPDATE source_artifacts SET status='ready',row_count=1,field_count=2,profile_json=? WHERE id=?",
+      )
+      .run(
+        JSON.stringify({
+          fingerprint: 'sha256:profile-v2',
+          rowCount: 1,
+          fieldCount: 2,
+          fields: [
+            {
+              name: 'product_code',
+              inferredType: 'string',
+              nullPercentage: 0,
+              candidateIdentifier: true,
+              candidateEnum: false,
+              commonValues: [{ value: 'SKU-1', count: 1 }],
+            },
+            {
+              name: 'country_of_origin',
+              inferredType: 'string',
+              nullPercentage: 0,
+              candidateIdentifier: false,
+              candidateEnum: true,
+              commonValues: [{ value: 'IN', count: 1 }],
+            },
+          ],
+          previewRows: [
+            {
+              index: 0,
+              kinds: ['representative'],
+              values: { product_code: 'SKU-1', country_of_origin: 'IN' },
+            },
+          ],
+        }),
+        v2Source.id,
+      );
+    v2Database.sqlite.close();
+    const drift = await app.inject({
+      method: 'POST',
+      url: `/api/v1/contracts/${adapter.activeDraftVersionId}/drift`,
+      headers: { cookie: mapperCookie },
+      payload: { sourceArtifactId: v2Source.id },
+    });
+    expect(drift.statusCode).toBe(200);
+    expect(drift.json()).toMatchObject({
+      publishedUnchanged: true,
+      report: {
+        blocking: true,
+        findings: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'likely_rename',
+            field: 'item_code',
+            candidate: 'product_code',
+            blocking: true,
+          }),
+          expect.objectContaining({ kind: 'added', field: 'country_of_origin' }),
+        ]),
+      },
+      draft: { status: 'draft', sourceArtifactId: v2Source.id },
+    });
+    const afterDrift = await app.inject({
+      method: 'GET',
+      url: `/api/v1/adapters/${adapter.id}/versions`,
+      headers: { cookie: reviewerCookie },
+    });
+    expect(
+      afterDrift
+        .json()
+        .versions.find((version: { id: string }) => version.id === adapter.activeDraftVersionId),
+    ).toMatchObject({ status: 'published', checksum: publishedChecksum });
+    await app.close();
+  });
+
+  it('permits a visibly marked personal-mode self-approval and publication', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-personal-publish-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+    const { sqlite } = openDatabase();
+    const timestamp = '2026-07-10T00:00:00.000Z';
+    const targetSchema = {
+      type: 'object',
+      required: ['sku'],
+      properties: { sku: { type: 'string' } },
+    };
+    const profile = {
+      fingerprint: 'sha256:personal-source',
+      rowCount: 1,
+      fieldCount: 1,
+      fields: [
+        {
+          name: 'item_code',
+          inferredType: 'string',
+          nullPercentage: 0,
+          candidateIdentifier: true,
+          candidateEnum: false,
+          commonValues: [{ value: 'SKU-1', count: 1 }],
+        },
+      ],
+      previewRows: [{ index: 0, kinds: ['representative'], values: { item_code: 'SKU-1' } }],
+    };
+    const draft = {
+      spec: 'morphism.contract.v1',
+      metadata: { name: 'Personal catalogue', version: '0.1.0', status: 'draft' },
+      mappings: [
+        {
+          id: 'sku',
+          target: 'sku',
+          sources: ['item_code'],
+          transform: { op: 'identity', input: { op: 'field', name: 'item_code' } },
+          status: 'approved',
+          reversible: 'full',
+        },
+      ],
+      validations: [],
+      reconciliation: [
+        {
+          id: 'sku_unique_total',
+          op: 'unique_count',
+          field: 'sku',
+          expected: 2,
+          severity: 'error',
+        },
+      ],
+      quality: {
+        failurePolicy: 'quarantine',
+        fixtures: [
+          {
+            id: 'golden',
+            name: 'Golden row',
+            input: [{ item_code: 'SKU-1' }],
+            expected: [{ sku: 'SKU-1' }],
+            origin: 'golden',
+            accepted: true,
+          },
+        ],
+      },
+    };
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare(
+        "INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES ('prj_personal','org_local','Personal','','','active','usr_local',?,?)",
+      )
+      .run(timestamp, timestamp);
+    sqlite
+      .prepare(
+        "INSERT INTO adapters(id,project_id,name,description,active_draft_version_id,created_at,updated_at) VALUES ('adp_personal','prj_personal','Catalogue','','ctv_personal',?,?)",
+      )
+      .run(timestamp, timestamp);
+    sqlite
+      .prepare(
+        "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,retention_mode,profile_json,status,created_by,created_at) VALUES ('src_personal','adp_personal','source.json','json','sha256:source',20,1,1,'temporary',?,'ready','usr_local',?)",
+      )
+      .run(JSON.stringify(profile), timestamp);
+    sqlite
+      .prepare(
+        "INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES ('tgt_personal','org_local','Target',1,?,'sha256:target','usr_local',?)",
+      )
+      .run(JSON.stringify(targetSchema), timestamp);
+    sqlite
+      .prepare(
+        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES ('ctv_personal','adp_personal','draft',?,'src_personal','tgt_personal','usr_local',?)",
+      )
+      .run(JSON.stringify(draft), timestamp);
+    sqlite.exec('COMMIT');
+    sqlite.close();
+    const app = await buildApp();
+    const exceptionRequest = await app.inject({
+      method: 'POST',
+      url: '/api/v1/contracts/ctv_personal/reconciliation-exceptions',
+      payload: {
+        reconciliationId: 'sku_unique_total',
+        reason: 'The approved golden fixture intentionally covers one canonical identifier.',
+      },
+    });
+    expect(exceptionRequest.statusCode).toBe(201);
+    const exceptionId = exceptionRequest.json().id as string;
+    const exceptionApproval = await app.inject({
+      method: 'POST',
+      url: `/api/v1/contracts/ctv_personal/reconciliation-exceptions/${exceptionId}/approve`,
+      payload: { decision: 'approved', comment: 'Reviewed as a version-scoped exception.' },
+    });
+    expect(exceptionApproval.statusCode).toBe(200);
+    expect(exceptionApproval.json()).toMatchObject({ status: 'approved' });
+    const approval = await app.inject({
+      method: 'POST',
+      url: '/api/v1/contracts/ctv_personal/approve',
+      payload: { decision: 'approved', comment: 'Owner reviewed the local contract.' },
+    });
+    expect(approval.statusCode).toBe(200);
+    expect(approval.json()).toMatchObject({ selfApproval: true, actorRole: 'owner' });
+    const publication = await app.inject({
+      method: 'POST',
+      url: '/api/v1/contracts/ctv_personal/publish',
+      payload: { semanticVersion: '1.0.0', confirmedChange: 'major' },
+    });
+    expect(publication.statusCode).toBe(200);
+    expect(publication.json()).toMatchObject({
+      published: { semanticVersion: '1.0.0', status: 'published' },
+      draft: {
+        contract: { quality: { reconciliation_exceptions: [] } },
+      },
+      selfApproved: true,
+    });
     await app.close();
   });
 });

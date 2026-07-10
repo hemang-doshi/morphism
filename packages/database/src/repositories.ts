@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { canonicalJson, contractChecksum } from '@morphism/governance';
+
 import { openDatabase } from './index.js';
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
@@ -54,6 +56,15 @@ export type AIProviderConfigRecord = {
   createdAt: string;
   updatedAt: string;
 };
+export type WorkspaceRole = 'owner' | 'admin' | 'mapper' | 'reviewer' | 'operator' | 'viewer';
+export type WorkspaceActor = {
+  id: string;
+  email: string;
+  displayName: string;
+  role: WorkspaceRole;
+  rawDataAccess: boolean;
+};
+export type ApprovalPolicy = 'self' | 'one_reviewer' | 'four_eyes';
 
 function mapProject(row: Record<string, unknown>): ProjectRecord {
   return {
@@ -168,8 +179,7 @@ export function updateProject(
   const { sqlite } = openDatabase();
   try {
     const existing = sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     if (!existing) return undefined;
     const timestamp = now();
     const status =
@@ -294,8 +304,7 @@ export function getAdapter(adapterId: string):
   const { sqlite } = openDatabase();
   try {
     const adapterRow = sqlite.prepare('SELECT * FROM adapters WHERE id=?').get(adapterId) as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     if (!adapterRow) return undefined;
     const projectRow = sqlite
       .prepare(
@@ -420,6 +429,7 @@ export function saveQualityConfig(
     validations: unknown[];
     reconciliation: unknown[];
     fixtures: unknown[];
+    exceptions?: unknown[];
   },
 ): unknown | undefined {
   const { sqlite } = openDatabase();
@@ -434,7 +444,11 @@ export function saveQualityConfig(
     const draft = JSON.parse(row.contract_json) as Record<string, unknown>;
     draft.validations = input.validations;
     draft.reconciliation = input.reconciliation;
-    draft.quality = { failurePolicy: input.failurePolicy, fixtures: input.fixtures };
+    draft.quality = {
+      failure_policy: input.failurePolicy,
+      fixtures: input.fixtures,
+      reconciliation_exceptions: input.exceptions ?? [],
+    };
     const timestamp = now();
     sqlite.exec('BEGIN IMMEDIATE');
     sqlite
@@ -452,6 +466,7 @@ export function saveQualityConfig(
         validationCount: input.validations.length,
         reconciliationCount: input.reconciliation.length,
         fixtureCount: input.fixtures.length,
+        exceptionCount: input.exceptions?.length ?? 0,
       },
     );
     sqlite.exec('COMMIT');
@@ -788,8 +803,7 @@ export function getSourceArtifact(sourceId: string): SourceArtifactRecord | unde
   const { sqlite } = openDatabase();
   try {
     const row = sqlite.prepare('SELECT * FROM source_artifacts WHERE id=?').get(sourceId) as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     return row ? mapSource(row) : undefined;
   } finally {
     sqlite.close();
@@ -809,8 +823,7 @@ export function updateSourceField(
   const { sqlite } = openDatabase();
   try {
     const row = sqlite.prepare('SELECT * FROM source_artifacts WHERE id=?').get(sourceId) as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     if (!row || !row.profile_json) return undefined;
     const profile = JSON.parse(String(row.profile_json)) as {
       fields: Array<Record<string, unknown>>;
@@ -882,16 +895,799 @@ export function attachTargetSchema(
   }
 }
 
+export function getWorkspaceSettings(): {
+  id: string;
+  name: string;
+  mode: 'personal' | 'team';
+  policy: { approval: ApprovalPolicy };
+} {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite.prepare("SELECT * FROM organisations WHERE id='org_local'").get() as Record<
+      string,
+      unknown
+    >;
+    const policy = JSON.parse(String(row.policy_json)) as { approval?: ApprovalPolicy };
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      mode: row.mode === 'team' ? 'team' : 'personal',
+      policy: { approval: policy.approval ?? (row.mode === 'team' ? 'one_reviewer' : 'self') },
+    };
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function saveWorkspaceSettings(input: {
+  name: string;
+  mode: 'personal' | 'team';
+  approval: ApprovalPolicy;
+  actorId?: string;
+}): ReturnType<typeof getWorkspaceSettings> {
+  const { sqlite } = openDatabase();
+  try {
+    if (input.mode === 'team') {
+      const owner = sqlite
+        .prepare(
+          "SELECT COUNT(*) count FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND m.role='owner' AND u.status='active' AND u.password_hash IS NOT NULL AND u.password_hash<>''",
+        )
+        .get() as { count: number };
+      if (!owner.count) throw new Error('Team mode requires at least one owner with a password.');
+    }
+    sqlite
+      .prepare(
+        "UPDATE organisations SET name=?,mode=?,policy_json=?,updated_at=? WHERE id='org_local'",
+      )
+      .run(input.name, input.mode, json({ approval: input.approval }), now());
+    appendAuditWith(
+      sqlite,
+      'security_policy.changed',
+      'organisation',
+      'org_local',
+      { mode: input.mode, approval: input.approval },
+      input.actorId,
+    );
+  } finally {
+    sqlite.close();
+  }
+  return getWorkspaceSettings();
+}
+
+export function listWorkspaceMembers(): WorkspaceActor[] {
+  const { sqlite } = openDatabase();
+  try {
+    return (
+      sqlite
+        .prepare(
+          "SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.status='active' ORDER BY u.created_at",
+        )
+        .all() as Record<string, unknown>[]
+    ).map(mapActor);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function saveWorkspaceMember(input: {
+  email: string;
+  displayName: string;
+  passwordHash: string;
+  role: WorkspaceRole;
+  rawDataAccess: boolean;
+  actorId: string;
+}): WorkspaceActor {
+  const { sqlite } = openDatabase();
+  const userId = id('usr');
+  const timestamp = now();
+  try {
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare(
+        "INSERT INTO users(id,email,password_hash,display_name,status,created_at) VALUES (?,?,?,?, 'active',?) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash,display_name=excluded.display_name,status='active'",
+      )
+      .run(userId, input.email.toLowerCase(), input.passwordHash, input.displayName, timestamp);
+    const user = sqlite
+      .prepare('SELECT id FROM users WHERE email=?')
+      .get(input.email.toLowerCase()) as {
+      id: string;
+    };
+    sqlite
+      .prepare(
+        "INSERT INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local',?,?,?,?) ON CONFLICT(organisation_id,user_id) DO UPDATE SET role=excluded.role,raw_data_access=excluded.raw_data_access",
+      )
+      .run(user.id, input.role, input.rawDataAccess ? 1 : 0, timestamp);
+    appendAuditWith(
+      sqlite,
+      'permission.changed',
+      'user',
+      user.id,
+      { role: input.role, rawDataAccess: input.rawDataAccess },
+      input.actorId,
+    );
+    sqlite.exec('COMMIT');
+    return mapActor(
+      sqlite
+        .prepare(
+          "SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.id=?",
+        )
+        .get(user.id) as Record<string, unknown>,
+    );
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function getUserForLogin(
+  email: string,
+): (WorkspaceActor & { passwordHash: string }) | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite
+      .prepare(
+        "SELECT u.id,u.email,u.display_name,u.password_hash,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.email=? AND u.status='active'",
+      )
+      .get(email.toLowerCase()) as Record<string, unknown> | undefined;
+    return row ? { ...mapActor(row), passwordHash: String(row.password_hash ?? '') } : undefined;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function createAuthSession(userId: string, tokenHash: string, expiresAt: string): string {
+  const { sqlite } = openDatabase();
+  const sessionId = id('ses');
+  const timestamp = now();
+  try {
+    sqlite
+      .prepare(
+        'INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at,last_seen_at) VALUES (?,?,?,?,?,?)',
+      )
+      .run(sessionId, userId, tokenHash, expiresAt, timestamp, timestamp);
+    appendAuditWith(sqlite, 'auth.login', 'user', userId, { sessionId }, userId);
+    return sessionId;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function actorForSession(tokenHash: string): WorkspaceActor | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite
+      .prepare(
+        "SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access,s.id session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=u.id AND m.organisation_id='org_local' WHERE s.token_hash=? AND s.expires_at>? AND u.status='active'",
+      )
+      .get(tokenHash, now()) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    sqlite
+      .prepare('UPDATE auth_sessions SET last_seen_at=? WHERE id=?')
+      .run(now(), String(row.session_id));
+    return mapActor(row);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function deleteAuthSession(tokenHash: string): boolean {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite
+      .prepare('SELECT id,user_id FROM auth_sessions WHERE token_hash=?')
+      .get(tokenHash) as { id: string; user_id: string } | undefined;
+    if (!row) return false;
+    sqlite.prepare('DELETE FROM auth_sessions WHERE id=?').run(row.id);
+    appendAuditWith(sqlite, 'auth.logout', 'user', row.user_id, { sessionId: row.id }, row.user_id);
+    return true;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function attachSourceToDraft(adapterId: string, sourceId: string): boolean {
+  const { sqlite } = openDatabase();
+  try {
+    const result = sqlite
+      .prepare(
+        'UPDATE contract_versions SET source_artifact_id=? WHERE id=(SELECT active_draft_version_id FROM adapters WHERE id=?)',
+      )
+      .run(sourceId, adapterId);
+    return Boolean(result.changes);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export type ContractVersionRecord = {
+  id: string;
+  adapterId: string;
+  semanticVersion: string | null;
+  status: 'draft' | 'in_review' | 'published' | 'superseded';
+  contract: Record<string, unknown>;
+  checksum: string | null;
+  sourceArtifactId: string | null;
+  targetSchemaId: string | null;
+  createdBy: string;
+  createdAt: string;
+  publishedAt: string | null;
+};
+
+export function getContractVersion(contractId: string): ContractVersionRecord | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(contractId) as
+      Record<string, unknown> | undefined;
+    return row ? mapContractVersion(row) : undefined;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function listContractVersions(adapterId: string): ContractVersionRecord[] {
+  const { sqlite } = openDatabase();
+  try {
+    return (
+      sqlite
+        .prepare(
+          "SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY CASE WHEN status='draft' THEN 0 ELSE 1 END,published_at DESC,created_at DESC",
+        )
+        .all(adapterId) as Record<string, unknown>[]
+    ).map(mapContractVersion);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export type ApprovalRecord = {
+  id: string;
+  contractVersionId: string;
+  actorId: string;
+  actorRole: WorkspaceRole;
+  decision: 'approved' | 'rejected';
+  comment: string;
+  contractChecksum: string;
+  selfApproval: boolean;
+  createdAt: string;
+};
+
+export function requestContractApproval(contractId: string, actorId: string): boolean {
+  const { sqlite } = openDatabase();
+  try {
+    const result = sqlite
+      .prepare("UPDATE contract_versions SET status='in_review' WHERE id=? AND status='draft'")
+      .run(contractId);
+    if (result.changes)
+      appendAuditWith(sqlite, 'approval.requested', 'contract_version', contractId, {}, actorId);
+    return Boolean(result.changes);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function recordContractApproval(input: {
+  contractId: string;
+  actorId: string;
+  actorRole: WorkspaceRole;
+  decision: 'approved' | 'rejected';
+  comment: string;
+  contractChecksum: string;
+  selfApproval: boolean;
+}): ApprovalRecord {
+  const { sqlite } = openDatabase();
+  const approvalId = id('apr');
+  const timestamp = now();
+  try {
+    sqlite
+      .prepare(
+        'INSERT INTO approvals(id,contract_version_id,actor_id,actor_role,decision,comment,contract_checksum,self_approval,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      )
+      .run(
+        approvalId,
+        input.contractId,
+        input.actorId,
+        input.actorRole,
+        input.decision,
+        input.comment,
+        input.contractChecksum,
+        input.selfApproval ? 1 : 0,
+        timestamp,
+      );
+    appendAuditWith(
+      sqlite,
+      `approval.${input.decision}`,
+      'contract_version',
+      input.contractId,
+      {
+        approvalId,
+        actorRole: input.actorRole,
+        contractChecksum: input.contractChecksum,
+        selfApproval: input.selfApproval,
+        commentPresent: Boolean(input.comment),
+      },
+      input.actorId,
+    );
+    return {
+      id: approvalId,
+      contractVersionId: input.contractId,
+      actorId: input.actorId,
+      actorRole: input.actorRole,
+      decision: input.decision,
+      comment: input.comment,
+      contractChecksum: input.contractChecksum,
+      selfApproval: input.selfApproval,
+      createdAt: timestamp,
+    };
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function listContractApprovals(contractId: string): ApprovalRecord[] {
+  const { sqlite } = openDatabase();
+  try {
+    return (
+      sqlite
+        .prepare('SELECT * FROM approvals WHERE contract_version_id=? ORDER BY created_at,id')
+        .all(contractId) as Record<string, unknown>[]
+    ).map(mapApproval);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function publishContractVersion(input: {
+  contractId: string;
+  semanticVersion: string;
+  contract: Record<string, unknown>;
+  actorId: string;
+}): { published: ContractVersionRecord; draft: ContractVersionRecord } | undefined {
+  const { sqlite } = openDatabase();
+  const draftId = id('ctv');
+  const timestamp = now();
+  const checksum = contractChecksum(input.contract);
+  try {
+    const current = sqlite
+      .prepare('SELECT * FROM contract_versions WHERE id=?')
+      .get(input.contractId) as Record<string, unknown> | undefined;
+    if (!current || !['draft', 'in_review'].includes(String(current.status))) return undefined;
+    const adapterId = String(current.adapter_id);
+    const nextDraft = structuredClone(input.contract);
+    const metadata = (nextDraft.metadata ?? {}) as Record<string, unknown>;
+    nextDraft.metadata = { ...metadata, status: 'draft', version: input.semanticVersion };
+    const publishedApprovals = (input.contract.approvals ?? {}) as Record<string, unknown>;
+    nextDraft.approvals = { policy: publishedApprovals.policy ?? 'self', records: [] };
+    if (nextDraft.quality && typeof nextDraft.quality === 'object')
+      nextDraft.quality = {
+        ...(nextDraft.quality as Record<string, unknown>),
+        reconciliation_exceptions: [],
+      };
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare(
+        "UPDATE contract_versions SET semantic_version=?,status='published',contract_json=?,checksum=?,published_at=? WHERE id=?",
+      )
+      .run(
+        input.semanticVersion,
+        canonicalJson(input.contract),
+        checksum,
+        timestamp,
+        input.contractId,
+      );
+    sqlite
+      .prepare(
+        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)",
+      )
+      .run(
+        draftId,
+        adapterId,
+        canonicalJson(nextDraft),
+        current.source_artifact_id === null ? null : String(current.source_artifact_id),
+        current.target_schema_id === null ? null : String(current.target_schema_id),
+        input.actorId,
+        timestamp,
+      );
+    sqlite
+      .prepare(
+        'UPDATE adapters SET latest_published_version_id=?,active_draft_version_id=?,updated_at=? WHERE id=?',
+      )
+      .run(input.contractId, draftId, timestamp, adapterId);
+    appendAuditWith(
+      sqlite,
+      'contract.published',
+      'contract_version',
+      input.contractId,
+      { semanticVersion: input.semanticVersion, checksum, nextDraftId: draftId },
+      input.actorId,
+    );
+    sqlite.exec('COMMIT');
+    return {
+      published: mapContractVersion(
+        sqlite
+          .prepare('SELECT * FROM contract_versions WHERE id=?')
+          .get(input.contractId) as Record<string, unknown>,
+      ),
+      draft: mapContractVersion(
+        sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(draftId) as Record<
+          string,
+          unknown
+        >,
+      ),
+    };
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export type ClarificationRecord = {
+  id: string;
+  contractVersionId: string;
+  mappingRuleId: string | null;
+  question: string;
+  reason: string;
+  context: Record<string, unknown>;
+  responseSchema: Record<string, unknown>;
+  sensitivity: 'public' | 'internal' | 'restricted';
+  answer: unknown;
+  status: 'open' | 'answered';
+  createdBy: string;
+  answeredByLabel: string | null;
+  createdAt: string;
+  answeredAt: string | null;
+};
+
+export function createClarification(input: {
+  contractId: string;
+  mappingRuleId?: string;
+  question: string;
+  reason: string;
+  context: Record<string, unknown>;
+  responseSchema: Record<string, unknown>;
+  sensitivity: 'public' | 'internal' | 'restricted';
+  actorId: string;
+}): ClarificationRecord {
+  const { sqlite } = openDatabase();
+  const itemId = id('clr');
+  const timestamp = now();
+  try {
+    sqlite
+      .prepare(
+        "INSERT INTO clarification_items(id,contract_version_id,mapping_rule_id,question,reason,context_json,response_schema_json,sensitivity,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,'open',?,?)",
+      )
+      .run(
+        itemId,
+        input.contractId,
+        input.mappingRuleId ?? null,
+        input.question,
+        input.reason,
+        json(input.context),
+        json(input.responseSchema),
+        input.sensitivity,
+        input.actorId,
+        timestamp,
+      );
+    appendAuditWith(
+      sqlite,
+      'clarification.created',
+      'clarification',
+      itemId,
+      {
+        contractId: input.contractId,
+        mappingRuleId: input.mappingRuleId,
+        sensitivity: input.sensitivity,
+      },
+      input.actorId,
+    );
+    return mapClarification(
+      sqlite.prepare('SELECT * FROM clarification_items WHERE id=?').get(itemId) as Record<
+        string,
+        unknown
+      >,
+    );
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function listClarifications(contractId: string): ClarificationRecord[] {
+  const { sqlite } = openDatabase();
+  try {
+    return (
+      sqlite
+        .prepare(
+          'SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
+        )
+        .all(contractId) as Record<string, unknown>[]
+    ).map(mapClarification);
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function saveClarificationAnswers(
+  contractId: string,
+  answers: Array<{ id: string; answer: unknown; authorLabel: string; answeredAt: string }>,
+  actorId: string,
+): ClarificationRecord[] {
+  const { sqlite } = openDatabase();
+  try {
+    sqlite.exec('BEGIN IMMEDIATE');
+    for (const answer of answers) {
+      const result = sqlite
+        .prepare(
+          "UPDATE clarification_items SET answer_json=?,answered_by_label=?,answered_at=?,status='answered' WHERE id=? AND contract_version_id=?",
+        )
+        .run(json(answer.answer), answer.authorLabel, answer.answeredAt, answer.id, contractId);
+      if (!result.changes)
+        throw new Error(`Clarification ${answer.id} does not belong to this contract.`);
+      appendAuditWith(
+        sqlite,
+        'clarification.imported',
+        'clarification',
+        answer.id,
+        {
+          contractId,
+          authorLabel: answer.authorLabel,
+          answeredAt: answer.answeredAt,
+          answerFingerprint: contractChecksum(answer.answer),
+        },
+        actorId,
+      );
+    }
+    sqlite.exec('COMMIT');
+    return (
+      sqlite
+        .prepare(
+          'SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
+        )
+        .all(contractId) as Record<string, unknown>[]
+    ).map(mapClarification);
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function createDriftDraft(input: {
+  publishedContractId: string;
+  sourceArtifactId: string;
+  report: unknown;
+  actorId: string;
+}): ContractVersionRecord | undefined {
+  const { sqlite } = openDatabase();
+  const draftId = id('ctv');
+  const timestamp = now();
+  try {
+    const published = sqlite
+      .prepare(
+        "SELECT * FROM contract_versions WHERE id=? AND status IN ('published','superseded')",
+      )
+      .get(input.publishedContractId) as Record<string, unknown> | undefined;
+    if (!published) return undefined;
+    const contract = JSON.parse(String(published.contract_json)) as Record<string, unknown>;
+    const metadata = (contract.metadata ?? {}) as Record<string, unknown>;
+    contract.metadata = { ...metadata, status: 'draft' };
+    contract.approvals = { policy: 'self', records: [] };
+    contract.drift = input.report;
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare(
+        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)",
+      )
+      .run(
+        draftId,
+        String(published.adapter_id),
+        canonicalJson(contract),
+        input.sourceArtifactId,
+        published.target_schema_id === null ? null : String(published.target_schema_id),
+        input.actorId,
+        timestamp,
+      );
+    sqlite
+      .prepare('UPDATE adapters SET active_draft_version_id=?,updated_at=? WHERE id=?')
+      .run(draftId, timestamp, String(published.adapter_id));
+    appendAuditWith(
+      sqlite,
+      'drift.detected',
+      'contract_version',
+      draftId,
+      {
+        publishedContractId: input.publishedContractId,
+        sourceArtifactId: input.sourceArtifactId,
+        reportFingerprint: contractChecksum(input.report),
+      },
+      input.actorId,
+    );
+    sqlite.exec('COMMIT');
+    return mapContractVersion(
+      sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(draftId) as Record<
+        string,
+        unknown
+      >,
+    );
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export type AuditRecord = {
+  id: string;
+  actorId: string;
+  action: string;
+  subjectType: string;
+  subjectId: string;
+  metadata: unknown;
+  previousHash: string | null;
+  eventHash: string;
+  createdAt: string;
+};
+
+export function listAuditEvents(
+  input: {
+    action?: string;
+    subjectId?: string;
+    limit?: number;
+    before?: string;
+  } = {},
+): { events: AuditRecord[]; chainValid: boolean } {
+  const { sqlite } = openDatabase();
+  try {
+    const all = sqlite
+      .prepare(
+        "SELECT rowid audit_sequence,* FROM audit_events WHERE organisation_id='org_local' ORDER BY rowid",
+      )
+      .all() as Record<string, unknown>[];
+    const chainValid = verifyAuditRows(all);
+    const filtered = all.filter(
+      (row) =>
+        (!input.action || String(row.action) === input.action) &&
+        (!input.subjectId || String(row.subject_id) === input.subjectId) &&
+        (!input.before || String(row.created_at) < input.before),
+    );
+    return {
+      events: filtered
+        .slice(-(input.limit ?? 100))
+        .reverse()
+        .map(mapAudit),
+      chainValid,
+    };
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function appendAudit(
+  action: string,
+  subjectType: string,
+  subjectId: string,
+  metadata: unknown,
+  actorId: string,
+): void {
+  const { sqlite } = openDatabase();
+  try {
+    appendAuditWith(sqlite, action, subjectType, subjectId, metadata, actorId);
+  } finally {
+    sqlite.close();
+  }
+}
+
+function mapActor(row: Record<string, unknown>): WorkspaceActor {
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    displayName: String(row.display_name),
+    role: String(row.role) as WorkspaceRole,
+    rawDataAccess: Boolean(row.raw_data_access),
+  };
+}
+
+function mapContractVersion(row: Record<string, unknown>): ContractVersionRecord {
+  return {
+    id: String(row.id),
+    adapterId: String(row.adapter_id),
+    semanticVersion: row.semantic_version === null ? null : String(row.semantic_version),
+    status: String(row.status) as ContractVersionRecord['status'],
+    contract: JSON.parse(String(row.contract_json)) as Record<string, unknown>,
+    checksum: row.checksum === null ? null : String(row.checksum),
+    sourceArtifactId: row.source_artifact_id === null ? null : String(row.source_artifact_id),
+    targetSchemaId: row.target_schema_id === null ? null : String(row.target_schema_id),
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    publishedAt: row.published_at === null ? null : String(row.published_at),
+  };
+}
+
+function mapApproval(row: Record<string, unknown>): ApprovalRecord {
+  return {
+    id: String(row.id),
+    contractVersionId: String(row.contract_version_id),
+    actorId: String(row.actor_id),
+    actorRole: String(row.actor_role) as WorkspaceRole,
+    decision: String(row.decision) as ApprovalRecord['decision'],
+    comment: String(row.comment),
+    contractChecksum: String(row.contract_checksum),
+    selfApproval: Boolean(row.self_approval),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapClarification(row: Record<string, unknown>): ClarificationRecord {
+  return {
+    id: String(row.id),
+    contractVersionId: String(row.contract_version_id),
+    mappingRuleId: row.mapping_rule_id === null ? null : String(row.mapping_rule_id),
+    question: String(row.question),
+    reason: String(row.reason),
+    context: JSON.parse(String(row.context_json)) as Record<string, unknown>,
+    responseSchema: JSON.parse(String(row.response_schema_json)) as Record<string, unknown>,
+    sensitivity: String(row.sensitivity) as ClarificationRecord['sensitivity'],
+    answer: row.answer_json === null ? null : (JSON.parse(String(row.answer_json)) as unknown),
+    status: String(row.status) as ClarificationRecord['status'],
+    createdBy: String(row.created_by),
+    answeredByLabel: row.answered_by_label === null ? null : String(row.answered_by_label),
+    createdAt: String(row.created_at),
+    answeredAt: row.answered_at === null ? null : String(row.answered_at),
+  };
+}
+
+function mapAudit(row: Record<string, unknown>): AuditRecord {
+  return {
+    id: String(row.id),
+    actorId: String(row.actor_id),
+    action: String(row.action),
+    subjectType: String(row.subject_type),
+    subjectId: String(row.subject_id),
+    metadata: JSON.parse(String(row.metadata_json)) as unknown,
+    previousHash: row.previous_hash === null ? null : String(row.previous_hash),
+    eventHash: String(row.event_hash),
+    createdAt: String(row.created_at),
+  };
+}
+
+function verifyAuditRows(rows: Record<string, unknown>[]): boolean {
+  let previous = '';
+  for (const row of rows) {
+    if (String(row.previous_hash ?? '') !== previous) return false;
+    const hash = createHash('sha256')
+      .update(
+        [
+          previous,
+          row.id,
+          row.action,
+          row.subject_type,
+          row.subject_id,
+          row.metadata_json,
+          row.created_at,
+        ].join('|'),
+      )
+      .digest('hex');
+    if (hash !== row.event_hash) return false;
+    previous = hash;
+  }
+  return true;
+}
+
 function appendAuditWith(
   sqlite: ReturnType<typeof openDatabase>['sqlite'],
   action: string,
   subjectType: string,
   subjectId: string,
   metadata: unknown,
+  actorId = 'usr_local',
 ): void {
   const previous = sqlite
     .prepare(
-      "SELECT event_hash FROM audit_events WHERE organisation_id='org_local' ORDER BY created_at DESC,id DESC LIMIT 1",
+      "SELECT event_hash FROM audit_events WHERE organisation_id='org_local' ORDER BY rowid DESC LIMIT 1",
     )
     .get() as { event_hash: string } | undefined;
   const eventId = id('aud');
@@ -912,10 +1708,11 @@ function appendAuditWith(
     .digest('hex');
   sqlite
     .prepare(
-      "INSERT INTO audit_events(id,organisation_id,actor_id,action,subject_type,subject_id,metadata_json,previous_hash,event_hash,created_at) VALUES (?,'org_local','usr_local',?,?,?,?,?,?,?)",
+      "INSERT INTO audit_events(id,organisation_id,actor_id,action,subject_type,subject_id,metadata_json,previous_hash,event_hash,created_at) VALUES (?,'org_local',?,?,?,?,?,?,?,?)",
     )
     .run(
       eventId,
+      actorId,
       action,
       subjectType,
       subjectId,

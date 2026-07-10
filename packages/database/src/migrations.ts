@@ -51,10 +51,16 @@ export function migrateDatabase(): string {
     CREATE INDEX IF NOT EXISTS ai_provider_configs_org_idx ON ai_provider_configs(organisation_id,updated_at);
     CREATE TABLE IF NOT EXISTS ai_calls (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), project_id TEXT REFERENCES projects(id) ON DELETE SET NULL, provider_config_id TEXT REFERENCES ai_provider_configs(id) ON DELETE SET NULL, task TEXT NOT NULL, prompt_template_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL, response_fingerprint TEXT, token_estimate INTEGER NOT NULL, cost_estimate TEXT, status TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS ai_calls_org_created_idx ON ai_calls(organisation_id,created_at);
+    CREATE TABLE IF NOT EXISTS clarification_items (id TEXT PRIMARY KEY, contract_version_id TEXT NOT NULL REFERENCES contract_versions(id) ON DELETE CASCADE, mapping_rule_id TEXT, question TEXT NOT NULL, reason TEXT NOT NULL, context_json TEXT NOT NULL, response_schema_json TEXT NOT NULL, sensitivity TEXT NOT NULL, answer_json TEXT, status TEXT NOT NULL DEFAULT 'open', created_by TEXT NOT NULL REFERENCES users(id), answered_by_label TEXT, created_at TEXT NOT NULL, answered_at TEXT);
+    CREATE INDEX IF NOT EXISTS clarification_contract_idx ON clarification_items(contract_version_id,status,created_at);
+    CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, contract_version_id TEXT NOT NULL REFERENCES contract_versions(id) ON DELETE CASCADE, actor_id TEXT NOT NULL REFERENCES users(id), actor_role TEXT NOT NULL, decision TEXT NOT NULL, comment TEXT NOT NULL, contract_checksum TEXT NOT NULL, self_approval INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS approvals_contract_idx ON approvals(contract_version_id,created_at);
+    CREATE TABLE IF NOT EXISTS auth_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS auth_sessions_expiry_idx ON auth_sessions(expires_at);
     INSERT OR IGNORE INTO organisations(id,name,mode,policy_json,created_at,updated_at) VALUES ('org_local','Personal workspace','personal','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO users(id,email,display_name,status,created_at) VALUES ('usr_local','owner@morphism.local','Local owner','active',CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local','usr_local','owner',1,CURRENT_TIMESTAMP);
-    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0004',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0004', updated_at=CURRENT_TIMESTAMP;
+    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0005',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0005', updated_at=CURRENT_TIMESTAMP;
     COMMIT;
   `);
   sqlite.close();

@@ -4,7 +4,7 @@ Last updated: 2026-07-10
 
 ## Current position
 
-Milestones 0–6 are complete. Milestone 7 — versions, approvals, audit, and drift is next.
+Milestones 0–7 are complete. Milestone 8 — execution, compiler, export, and CLI is next.
 
 ## Completed
 
@@ -52,15 +52,20 @@ Milestones 0–6 are complete. Milestone 7 — versions, approvals, audit, and d
 - Validation and reconciliation builders persist draft rules, severity, failure policy, row-count checks, aggregates, uniqueness/null checks, and tolerances with audit events.
 - The Test Bench gates required mapping completeness, schema/custom validation, reconciliation, deterministic reruns, and golden outputs; expected-output changes require the exact `ACCEPT EXPECTED OUTPUT` action.
 - Deterministic edge-case generation covers missing required fields, minimum violations, unknown enums, and malformed unit/date transformations as review-only fixtures; ADR-0006 records the bounded sample and shared-pipeline decision.
+- Canonical JSON checksums, typed contract diffs, semantic-version recommendations, immutable published rows, addressable old versions, and separate post-publication drafts are implemented in the governance and database boundaries.
+- Personal self-approval is visibly marked; opt-in team mode adds salted-scrypt local accounts, hashed-token sessions, owner/admin/mapper/reviewer/operator/viewer roles, independent raw-data access, one-reviewer and four-eyes policies, and server-side enforcement.
+- Publication re-runs blocking tests, rejects unresolved required mappings and clarifications, requires current-checksum approval, confirms semantic impact, and retains inline quality fixtures plus version-scoped approved reconciliation exceptions.
+- Clarifications support manual creation, standalone HTML/Markdown/JSON export, offline HTML answer export, validated answer import, complete evidence, and review-only suggestions.
+- Manual drift reports likely rename, removed/added field, mapped type change, closed-enum addition, and null-rate shift; it creates a new draft without modifying the published version.
+- The Review & Publish, Team & Roles, local Sign In, Versions/Diff, and Audit Timeline surfaces are implemented. Audit JSON/CSV export verifies the append-only hash chain; ADR-0007 records the governance boundary.
 
 ## Current work
 
-- Build immutable versions, approval policy, audit viewer, clarification workflow, and drift handling.
+- Build durable execution jobs, output/report generation, standalone TypeScript compilation, project/adapter export, and complete CLI commands.
 
 ## Remaining milestones
 
-1. Execution, compiler, export, and CLI.
-2. Hardening and release.
+1. Hardening and release.
 
 ## Blockers
 
@@ -145,6 +150,17 @@ Milestone 6 evidence (2026-07-10):
 - Test Bench tests cover required mapping completeness, schema/custom validation, reconciliation, deterministic reruns, explicit golden acceptance, and review-only deterministic edge suggestions.
 - API integration covers quality configuration, bounded preview, row lineage/issues, fixture generation, and phrase-gated expected-output acceptance.
 - Playwright inspected preview and Test Bench at 1440×1000 in light and dark themes, including paging/filter controls, masked email/phone/address tokens, partial targets, rule distribution, and reconciliation. Final console inspection returned zero errors and warnings.
+- `pnpm audit --prod`: no known vulnerabilities.
+
+Milestone 7 evidence (2026-07-10):
+
+- `pnpm check`: lint, strict typecheck, 54 automated tests, and all 18 production package/application builds passed.
+- Governance tests verify stable canonical checksums, typed diff classification, patch/minor/major recommendation, all six canonical drift categories, offline HTML/Markdown/JSON packets, and answer-schema validation.
+- API acceptance completes mapper request → independent reviewer approval → owner publication, denies mapper provider/publication access, denies a raw-restricted reviewer source access, and verifies the append-only chain.
+- A separate API acceptance self-approves and publishes `1.0.0` in personal mode with the self-approval marker, approved version-scoped reconciliation exception, immutable checksum, and exception-free next draft.
+- `pnpm verify:drift` generated and profiled 5,000-row V1/V2 XLSX workbooks and reported `item_code` → `product_code`, `BACKORDER`, removed `tax_rate`, added `country_of_origin`, embedded-unit weight strings, and barcode null rate 0% → 50%; all mapped breaking changes blocked.
+- Clarification API acceptance exported a standalone HTML packet, imported typed author/timestamp evidence, and returned suggestions with `automaticallyApplied: false`.
+- Playwright inspected Review & Publish in light/dark, Team & Roles, and a 22-event Audit Timeline with a valid chain at 1440×1000. Final console inspection returned zero errors and warnings.
 - `pnpm audit --prod`: no known vulnerabilities.
 
 ## Requirement coverage

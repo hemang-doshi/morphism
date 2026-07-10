@@ -117,6 +117,14 @@ export default function ProviderSettings() {
               Preview.
             </p>
           </div>
+          <div className="actions">
+            <a className="button secondary" href="/settings/team">
+              Team & roles
+            </a>
+            <a className="button secondary" href="/audit">
+              Audit timeline
+            </a>
+          </div>
         </header>
         {error && (
           <div className="inline-error" role="alert">
