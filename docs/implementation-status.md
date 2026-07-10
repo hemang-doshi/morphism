@@ -4,7 +4,7 @@ Last updated: 2026-07-10
 
 ## Current position
 
-Milestones 0–2 are complete. Milestone 3 — Projects, source, and target UI is next.
+Milestones 0–3 are complete. Milestone 4 — Mapping Studio and deterministic suggestions is next.
 
 ## Completed
 
@@ -31,19 +31,24 @@ Milestones 0–2 are complete. Milestone 3 — Projects, source, and target UI i
 - Filename normalization, spreadsheet-formula neutralization, secret/PII scanning, and authenticated AES-256-GCM retained-byte encryption implemented.
 - CLI `profile` command and deterministic canonical XLSX fixture generator implemented.
 - ADR-0003 and source security/privacy documentation added.
+- Local organisations, users, projects, adapters, source artifacts, reusable target schemas, contract drafts, jobs, and hash-chained audit events are persisted in SQLite.
+- Project create/list/rename/archive/restore/explicit-delete flows and multi-adapter project workspaces are available through the API and designed UI.
+- Multipart source uploads queue worker profiling jobs; default temporary raw bytes are removed after profiling, while opt-in retention is gated on an AES-GCM master key.
+- Source profiles expose searchable quality/privacy views, masked samples, field statistics, and audited reviewed type, description, sensitivity, and never-share overrides.
+- Target schemas can be defined from JSON Schema, representative JSON, or a synchronized visual builder; nested objects, constraints, local references, schema versioning, and explicit V1 array rejection are implemented.
+- A deterministic canonical project with a 20,000-row × 38-field profile and 31-leaf target schema is seeded idempotently on local startup.
 
 ## Current work
 
-- Begin local project/adapter persistence, source upload/profile jobs and screens, target JSON Schema import/sample inference/visual builder, retention controls, and canonical sample seeding.
+- Build the three-column Mapping Studio, deterministic matcher, transform editor, mapping state workflow, undo/redo, and mapping memory.
 
 ## Remaining milestones
 
-1. Mapping Studio and deterministic suggestions.
-2. BYOK AI control plane.
-3. Preview, validation, reconciliation, and tests.
-4. Versions, approvals, audit, and drift.
-5. Execution, compiler, export, and CLI.
-6. Hardening and release.
+1. BYOK AI control plane.
+2. Preview, validation, reconciliation, and tests.
+3. Versions, approvals, audit, and drift.
+4. Execution, compiler, export, and CLI.
+5. Hardening and release.
 
 ## Blockers
 
@@ -87,6 +92,16 @@ Milestone 2 evidence (2026-07-10):
 - The original ExcelJS in-memory path measured ~239,661 ms and was rejected; ADR-0003 records the evidence-driven streaming replacement.
 - `pnpm morphism profile ... --json` returned a complete profile through the public CLI path.
 - `pnpm audit --prod`: no known vulnerabilities after patched PostCSS and UUID workspace overrides; parser and XLSX tests passed with overrides.
+
+Milestone 3 evidence (2026-07-10):
+
+- `pnpm check`: lint, strict typecheck, 33 automated tests, and all 14 production package/application builds passed.
+- Repository tests cover lifecycle/audit behavior and persisted reviewed source-field overrides; API tests cover project → adapter → target creation, normalized visual schemas, invalid-array errors, OpenAPI, and explicit-delete validation.
+- Live browser journey created a project and adapter, uploaded `fixtures/upload-smoke.csv`, and observed the worker finish at 2 rows × 7 fields with zero parse failures.
+- SQLite showed the source as `ready` with temporary retention and no encrypted path; `.morphism/temp` contained no uploaded raw file after profiling.
+- Browser verification round-tripped representative JSON → visual fields → representative JSON → persisted JSON Schema version, then exercised source-field description/privacy controls.
+- Playwright semantic and visual inspection covered canonical dashboard/project/setup/profile screens plus fresh upload states in light and dark themes; final console inspection returned zero errors.
+- `pnpm audit --prod`: no known vulnerabilities.
 
 ## Requirement coverage
 

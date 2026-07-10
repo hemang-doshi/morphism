@@ -31,8 +31,9 @@ export function detectSensitiveValue(value: unknown, fieldName = ''): Detection[
   };
   if (secretPatterns.some((pattern) => pattern.test(text))) add('secret', 'high', '<SECRET>', true);
   if (/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(text)) add('email', 'high', '<EMAIL>');
-  if (/^(?:\+?91[-\s]?)?[6-9]\d{9}$/.test(text.replace(/[()]/g, '')) || /^\+?[1-9]\d{7,14}$/.test(text.replace(/[\s()-]/g, ''))) add('phone', 'medium', '<PHONE>');
-  const card = text.replace(/[\s-]/g, ''); if (/^\d{13,19}$/.test(card) && luhn(card)) add('payment_card', 'high', '<PAYMENT_CARD>');
+  const phoneHint = /phone|mobile|telephone|tel(?:ephone)?_?(?:no|number)?|contact_?number/i.test(fieldName); const normalizedPhone = text.replace(/[\s()-]/g, '');
+  if ((phoneHint || text.trim().startsWith('+')) && (/^(?:\+?91)?[6-9]\d{9}$/.test(normalizedPhone) || /^\+[1-9]\d{7,14}$/.test(normalizedPhone))) add('phone', 'medium', '<PHONE>');
+  const card = text.replace(/[\s-]/g, ''); const cardHint = /card|payment|credit|debit|pan_?(?:no|number)?/i.test(fieldName); if ((cardHint || /[\s-]/.test(text)) && /^\d{13,19}$/.test(card) && luhn(card)) add('payment_card', 'high', '<PAYMENT_CARD>');
   if (/\b\d{4}\s?\d{4}\s?\d{4}\b/.test(text) && /aadhaar|aadhar|government|national/i.test(fieldName)) add('government_id', 'medium', '<GOVERNMENT_ID>');
   if (/iban|bank.?account|account.?number/i.test(fieldName) && /^[A-Z0-9 -]{8,34}$/i.test(text)) add('bank_account', 'medium', '<BANK_ACCOUNT>');
   if (/^(?:full_?name|customer_?name|contact_?name|person_?name)$/i.test(fieldName) && /^[\p{L}][\p{L} .'-]{2,100}$/u.test(text)) add('name', 'medium', '<NAME>');

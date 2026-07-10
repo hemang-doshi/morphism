@@ -12,6 +12,8 @@ describe('file and value security helpers', () => {
     expect(detectSensitiveValue('password=correct-horse-battery-staple')[0]).toMatchObject({ kind: 'secret', blocksExternalTransmission: true });
     expect(maskSensitiveValue('person@example.com', 'email').value).toBe('<EMAIL>');
     expect(maskSensitiveValue('4111 1111 1111 1111', 'card').value).toBe('<PAYMENT_CARD>');
+    expect(detectSensitiveValue('2026-07-10', 'available_on')).toEqual([]);
+    expect(detectSensitiveValue('8901000000012', 'barcode')).toEqual([]);
   });
 
   it('neutralizes spreadsheet formulas without changing ordinary values', () => {

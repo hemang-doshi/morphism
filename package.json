@@ -7,8 +7,9 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "pnpm migrate && turbo dev",
+    "dev": "pnpm migrate && pnpm seed && turbo dev --filter @morphism/web --filter @morphism/api --filter @morphism/worker",
     "migrate": "pnpm --filter @morphism/database migrate",
+    "seed": "tsx scripts/seed.ts",
     "morphism": "tsx apps/cli/src/main.ts",
     "benchmark:profile": "tsx scripts/benchmark-profile.ts",
     "benchmark:canonical": "tsx scripts/benchmark-canonical-xlsx.ts",

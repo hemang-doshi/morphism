@@ -14,9 +14,13 @@
   },
   "dependencies": {
     "@fastify/cors": "latest",
+    "@fastify/multipart": "latest",
     "@fastify/swagger": "latest",
     "@morphism/database": "workspace:*",
     "@morphism/domain": "workspace:*",
+    "@morphism/parsers": "workspace:*",
+    "@morphism/schema": "workspace:*",
+    "@morphism/security": "workspace:*",
     "fastify": "latest"
   }
 }

@@ -1,9 +1,11 @@
 import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
 import swagger from '@fastify/swagger';
 import Fastify from 'fastify';
 
 import { openDatabase } from '@morphism/database';
 import { API_VERSION, type HealthStatus } from '@morphism/domain';
+import { registerRoutes } from './routes.js';
 
 export async function buildApp() {
   const app = Fastify({
@@ -18,6 +20,7 @@ export async function buildApp() {
     origin: [/^http:\/\/(localhost|127\.0\.0\.1):3000$/],
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   });
+  await app.register(multipart, { limits: { fileSize: 100 * 1024 * 1024, files: 1, fields: 4, parts: 5, headerPairs: 100 } });
   await app.register(swagger, {
     openapi: {
       info: { title: 'Morphism Local API', version: '0.1.0' },
@@ -55,6 +58,7 @@ export async function buildApp() {
   });
 
   app.get(`/api/${API_VERSION}/openapi.json`, async () => app.swagger());
+  await registerRoutes(app);
 
   app.setErrorHandler((error, request, reply) => {
     request.log.error({ err: error, traceId: request.id }, 'request failed');

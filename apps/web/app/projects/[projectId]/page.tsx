@@ -1,0 +1,24 @@
+'use client';
+
+import { use, useEffect, useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import { api, type Adapter, type Project } from '../../lib/api';
+import { WorkspaceNav } from '../../workspace-nav';
+
+export default function ProjectPage({ params }: { params: Promise<{ projectId: string }> }) {
+  const { projectId } = use(params); const [data, setData] = useState<{ project: Project; adapters: Adapter[] } | null>(null); const [error, setError] = useState(''); const [showForm, setShowForm] = useState(false); const [showDelete, setShowDelete] = useState(false); const router = useRouter();
+  const load = async () => { try { setData(await api(`/api/v1/projects/${projectId}`)); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Project could not be loaded.'); } }; useEffect(() => { void load(); }, [projectId]);
+  async function createAdapterForm(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); const adapter = await api<Adapter>(`/api/v1/projects/${projectId}/adapters`, { method: 'POST', body: JSON.stringify({ name: form.get('name'), description: form.get('description') }) }); router.push(`/adapters/${adapter.id}/setup`); }
+  async function deleteConfirmed(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const confirmation = new FormData(event.currentTarget).get('confirmation'); await api(`/api/v1/projects/${projectId}`, { method: 'DELETE', body: JSON.stringify({ confirmation }) }); router.push('/dashboard'); }
+  return <main className="workspace-shell"><WorkspaceNav /><section className="workspace">
+    {error && <div className="state-panel error-state"><strong>Project unavailable</strong><p>{error}</p><a href="/dashboard">Back to projects</a></div>}
+    {!data && !error && <div className="detail-loading"><i/><i/><i/></div>}
+    {data && <><header className="workspace-header project-heading"><div><p className="breadcrumbs"><a href="/dashboard">Projects</a> / {data.project.partnerName || 'Local partner'}</p><h1>{data.project.name}</h1><p>{data.project.description}</p></div><div className="actions"><button className="secondary" onClick={() => setShowDelete(true)}>Delete</button><button onClick={() => setShowForm(true)}>＋ New adapter</button></div></header>
+      <section className="project-summary"><div><span>Adapters</span><strong>{data.adapters.length}</strong></div><div><span>Workspace</span><strong>Personal</strong></div><div><span>Raw data</span><strong>Local only</strong></div><div><span>Status</span><strong>{data.project.status}</strong></div></section>
+      <div className="section-heading"><div><p className="eyebrow">Data contracts</p><h2>Adapters</h2></div><p>One source shape → one portable target contract</p></div>
+      {data.adapters.length === 0 ? <div className="state-panel"><strong>No adapters yet</strong><p>Create the first adapter to upload a source and define its target.</p><button onClick={() => setShowForm(true)}>Create adapter</button></div> : <div className="adapter-list">{data.adapters.map((adapter) => <a href={`/adapters/${adapter.id}/setup`} key={adapter.id}><span className="adapter-mark">↝</span><div><strong>{adapter.name}</strong><p>{adapter.description || 'Draft partner adapter'}</p></div><span className="status-pill draft">Draft</span><span>Continue setup →</span></a>)}</div>}
+    </>}
+    {showForm && <div className="modal-backdrop" onMouseDown={() => setShowForm(false)}><form className="modal" onSubmit={createAdapterForm} onMouseDown={(event) => event.stopPropagation()}><p className="eyebrow">New adapter</p><h2>What dataset are you adapting?</h2><label>Adapter name<input name="name" required autoFocus placeholder="Product catalogue" /></label><label>Description<textarea name="description" placeholder="Supplier products into marketplace schema" /></label><div className="actions"><button className="button primary">Start guided setup</button><button className="button secondary" type="button" onClick={() => setShowForm(false)}>Cancel</button></div></form></div>}
+    {showDelete && <div className="modal-backdrop" onMouseDown={() => setShowDelete(false)}><form className="modal danger-modal" onSubmit={deleteConfirmed} onMouseDown={(event) => event.stopPropagation()}><p className="eyebrow">Permanent deletion</p><h2>Delete {data?.project.name}?</h2><p>This deletes its adapters and local metadata. A deletion audit event remains.</p><label>Type DELETE to confirm<input name="confirmation" required pattern="DELETE" autoComplete="off" /></label><div className="actions"><button className="button danger">Delete project</button><button className="button secondary" type="button" onClick={() => setShowDelete(false)}>Cancel</button></div></form></div>}
+  </section></main>;
+}

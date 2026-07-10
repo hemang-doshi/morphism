@@ -29,5 +29,6 @@ export function openDatabase() {
   return { sqlite, schema };
 }
 
-export { jobs, systemState } from './schema.js';
+export * from './repositories.js';
+export { adapters, auditEvents, contractVersions, jobs, memberships, organisations, projects, sourceArtifacts, systemState, targetSchemas, users } from './schema.js';
 export { migrateDatabase } from './migrations.js';

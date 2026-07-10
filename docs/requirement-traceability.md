@@ -4,9 +4,9 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 
 | PRD area | Requirement IDs | Owning milestone | Implementation | Verification | Status |
 |---|---|---:|---|---|---|
-| Projects and adapters | FR-PROJ-001…006 | 3 | — | — | Planned |
-| Source ingestion | FR-SRC-001…012 | 2–3 | — | — | Planned |
-| Target schema | FR-TGT-001…007 | 3 | — | — | Planned |
+| Projects and adapters | FR-PROJ-001…006 | 3 | SQLite repositories and project/adapter UI | Repository/API tests and browser journey | Verified except portable export (M8) |
+| Source ingestion | FR-SRC-001…012 | 2–3 | Parser/profiler, upload worker, profile/override UI | Unit/scale/repository tests and live upload | Verified |
+| Target schema | FR-TGT-001…007 | 3 | `packages/schema`, versioned repository, synchronized setup UI | Schema/API tests and browser round-trip | Verified except breaking impact analysis (M7) |
 | Mapping suggestions | FR-MAP-001…010 | 4–5 | — | — | Planned |
 | Transformations | FR-TRN-001…010 | 1, 4 | — | — | Planned |
 | Preview | FR-PRV-001…006 | 6 | — | — | Planned |
@@ -24,7 +24,7 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 
 | Criterion | Implementation | Verification | Status |
 |---|---|---|---|
-| AC-001 fresh start foundation | `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `apps/*`, `packages/database` | `migrations.test.ts`, `app.test.ts`; install/build/dev/live health smoke 2026-07-10 | Foundation verified; sample seeding due M3 |
+| AC-001 fresh start foundation | `package.json`, workspace apps/packages, migrations, `scripts/seed.ts` | install/build/dev/live health and canonical seeded dashboard smoke 2026-07-10 | Verified |
 | AC-026 designed landing and empty dashboard | `apps/web/app/page.tsx`, `apps/web/app/dashboard/page.tsx`, `theme-toggle.tsx`, `styles.css` | Playwright semantic snapshot and visual inspection, light/dark, zero final console errors 2026-07-10 | Foundation states verified; all V1 pages due later milestones |
 
 ## Deterministic core evidence
@@ -69,15 +69,27 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | FR-SRC-004 one logical dataset | `ParsedDataset` and one selected worksheet | Multi-sheet selection test | Verified |
 | FR-SRC-005 ZIP rejection | Extension, MIME, and magic preflight | Archive fixture | Verified |
 | FR-SRC-006 no default raw persistence | Parser/profiler accept memory/stream inputs and perform no writes | Code inspection; CLI profile path | Verified |
-| FR-SRC-007 encrypted opt-in retention | `encryptRetainedBytes`, `decryptRetainedBytes`, master-key parser | AES-256-GCM round-trip and tamper test | Core verified; retention UI/storage due M3 |
+| FR-SRC-007 encrypted opt-in retention | AES-256-GCM security package, worker retained storage, master-key-gated setup control | Round-trip/tamper tests; ephemeral UI and live discard smoke | Verified |
 | FR-SRC-008 full profile | `packages/profiler/src/index.ts` | Profiler unit test and both scale benchmarks | Verified |
-| FR-SRC-009 reviewed overrides | `ProfileOverrides` | Type/classification/description override test | Core verified; UI due M3 |
+| FR-SRC-009 reviewed overrides | `ProfileOverrides`, audited source-field repository/API, profile inspector controls | Profiler and repository tests; browser inspector smoke | Verified |
 | FR-SRC-010 never share externally | Profile override plus automatic secret restriction | Profiler/secret tests | Core verified; AI enforcement due M5 |
 | FR-SRC-011 representative/failing/outlier rows | `DatasetProfile` sampled row indexes | Profiler test and canonical benchmark | Verified |
 | FR-SRC-012 source limits | `SOURCE_LIMITS`, preflight and streaming checks | Oversize/depth/field/cell/row code paths; scale benchmarks | Verified |
-| AC-002 local XLSX parsing core | Canonical generator and XLSX parser require no account/network | Canonical benchmark | Core verified; project upload UI due M3 |
+| AC-002 local XLSX parsing | Canonical generator/parser plus multipart API, worker, and setup UI | Canonical benchmark and live upload/worker browser journey | Verified |
 | AC-003 canonical profiling | Parser/profiler/security packages | Final gate: 20k×38 XLSX 2.061s; 100k×50 CSV 8.841s | Verified on local benchmark machine |
 | AC-024 raw-file privacy core | No parser/profiler network dependency or persistence; secrets restricted | Code inspection and secret tests | Core verified; traffic inspection due M5/M9 |
 | AC-025 offline parsing/profile core | CLI and all source packages have no provider dependency | `pnpm morphism profile` smoke | Verified for core |
 
 Every functional requirement and acceptance criterion will have at least one Given/When/Then automated or documented manual test before V1 completion.
+
+## Project, source, and target UI evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-PROJ-001, 002, 004, 006 | SQLite repositories, API routes, dashboard/project modals, active draft creation, hash-chained deletion audit | Repository/API tests and browser create flow | Verified |
+| FR-PROJ-003 | One active draft ID per adapter; immutable published-version model | Repository test | Draft invariant verified; publication due M7 |
+| FR-PROJ-005 | Portable project bundle | — | Planned M8 |
+| FR-TGT-001…006 | `packages/schema`, normalization API, three-mode synchronized editor, reusable/versioned target rows | Schema/API tests and browser visual round-trip | Verified |
+| FR-TGT-007 | Affected-mapping analysis and forced new draft | — | Planned M7 |
+| AC-004 target import | Canonical 31-leaf target schema seed plus JSON Schema/sample/visual input modes | Schema tests and browser save | Verified |
+| AC-024 raw-file privacy UI | Temporary upload path, worker deletion, explicit encrypted-retention gate | Live upload left no temporary/raw retained file | Verified for local ingestion |

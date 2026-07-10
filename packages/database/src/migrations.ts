@@ -33,12 +33,24 @@ export function migrateDatabase(): string {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS jobs_status_created_idx ON jobs(status, created_at);
+    CREATE TABLE IF NOT EXISTS organisations (id TEXT PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL, policy_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT, display_name TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS memberships (organisation_id TEXT NOT NULL REFERENCES organisations(id), user_id TEXT NOT NULL REFERENCES users(id), role TEXT NOT NULL, raw_data_access INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, PRIMARY KEY(organisation_id, user_id));
+    CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', partner_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT);
+    CREATE INDEX IF NOT EXISTS projects_org_status_idx ON projects(organisation_id, status, updated_at);
+    CREATE TABLE IF NOT EXISTS adapters (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', active_draft_version_id TEXT, latest_published_version_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS adapters_project_idx ON adapters(project_id, updated_at);
+    CREATE TABLE IF NOT EXISTS source_artifacts (id TEXT PRIMARY KEY, adapter_id TEXT NOT NULL REFERENCES adapters(id) ON DELETE CASCADE, filename TEXT NOT NULL, format TEXT NOT NULL, checksum TEXT NOT NULL, size_bytes INTEGER NOT NULL, row_count INTEGER, field_count INTEGER, selected_sheet TEXT, retention_mode TEXT NOT NULL DEFAULT 'temporary', encrypted_path TEXT, profile_json TEXT, status TEXT NOT NULL DEFAULT 'pending', error_json TEXT, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, expires_at TEXT);
+    CREATE TABLE IF NOT EXISTS target_schemas (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), name TEXT NOT NULL, version INTEGER NOT NULL, schema_json TEXT NOT NULL, checksum TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, UNIQUE(organisation_id, name, version));
+    CREATE TABLE IF NOT EXISTS contract_versions (id TEXT PRIMARY KEY, adapter_id TEXT NOT NULL REFERENCES adapters(id) ON DELETE CASCADE, semantic_version TEXT, status TEXT NOT NULL, contract_json TEXT NOT NULL, checksum TEXT, source_artifact_id TEXT REFERENCES source_artifacts(id), target_schema_id TEXT REFERENCES target_schemas(id), created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, published_at TEXT);
+    CREATE INDEX IF NOT EXISTS contracts_adapter_status_idx ON contract_versions(adapter_id, status, created_at);
+    CREATE TABLE IF NOT EXISTS audit_events (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), actor_id TEXT NOT NULL, action TEXT NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, metadata_json TEXT NOT NULL, previous_hash TEXT, event_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+    INSERT OR IGNORE INTO organisations(id,name,mode,policy_json,created_at,updated_at) VALUES ('org_local','Personal workspace','personal','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+    INSERT OR IGNORE INTO users(id,email,display_name,status,created_at) VALUES ('usr_local','owner@morphism.local','Local owner','active',CURRENT_TIMESTAMP);
+    INSERT OR IGNORE INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local','usr_local','owner',1,CURRENT_TIMESTAMP);
+    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0002',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0002', updated_at=CURRENT_TIMESTAMP;
     COMMIT;
   `);
-  sqlite
-    .prepare(`INSERT INTO system_state(key, value, updated_at) VALUES (?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
-    .run('schema_version', '0001', new Date().toISOString());
   sqlite.close();
   return home;
 }

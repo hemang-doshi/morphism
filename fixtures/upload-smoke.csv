@@ -1,0 +1,3 @@
+item_code,product_name,mrp,stock_status,weight,weight_unit,available_on
+SKU-001,Smoke test product,"₹1,249.00",IN_STOCK,1.25,kg,10/07/2026
+SKU-002,Second product,"₹999.00",LOW,500,g,2026-07-11

@@ -15,7 +15,7 @@ pnpm dev
 
 Open `http://127.0.0.1:3000`. The API health endpoint is `http://127.0.0.1:4100/health`.
 
-Morphism starts the web interface, local API, SQLite-backed worker, migrations, and (once implemented in Milestone 3) the canonical supplier-catalogue sample project. No Docker or account is required.
+Morphism starts the web interface, local API, SQLite-backed worker, migrations, and the canonical supplier-catalogue sample project. No Docker or account is required.
 
 ## Source to target
 

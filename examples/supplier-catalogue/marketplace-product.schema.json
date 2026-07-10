@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Marketplace Product",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["product", "pricing", "inventory", "shipping", "availability", "supplier", "metadata"],
+  "properties": {
+    "product": { "type": "object", "required": ["sku", "title", "brand", "categoryCode", "barcode", "countryOfOrigin", "manufacturer"], "properties": {
+      "sku": { "type": "string", "description": "Stable marketplace SKU", "pattern": "^[A-Z0-9-]+$" }, "title": { "type": "string" }, "description": { "type": ["string", "null"] }, "brand": { "type": "string" }, "categoryCode": { "type": "string" }, "barcode": { "type": "string" }, "countryOfOrigin": { "type": "string" }, "manufacturer": { "type": "string" }, "material": { "type": ["string", "null"] }, "color": { "type": ["string", "null"] }, "size": { "type": ["string", "null"] }
+    }},
+    "pricing": { "type": "object", "required": ["listPriceMinor", "sellingPriceMinor", "currency", "taxRate"], "properties": {
+      "listPriceMinor": { "type": "integer", "minimum": 0, "x-morphism-privacy": "financial" }, "sellingPriceMinor": { "type": "integer", "minimum": 0, "x-morphism-privacy": "financial" }, "currency": { "type": "string", "enum": ["INR"] }, "taxRate": { "type": "number", "minimum": 0, "maximum": 1 }
+    }},
+    "inventory": { "type": "object", "required": ["availability", "quantity", "warehouseCode", "minOrderQuantity", "maxOrderQuantity"], "properties": {
+      "availability": { "type": "string", "enum": ["AVAILABLE", "LOW_STOCK", "UNAVAILABLE"] }, "quantity": { "type": "integer", "minimum": 0 }, "warehouseCode": { "type": "string" }, "minOrderQuantity": { "type": "integer", "minimum": 1 }, "maxOrderQuantity": { "type": "integer", "minimum": 1 }
+    }},
+    "shipping": { "type": "object", "required": ["weightGrams", "packSize", "unit"], "properties": {
+      "weightGrams": { "type": "integer", "minimum": 0 }, "packSize": { "type": "integer", "minimum": 1 }, "unit": { "type": "string" }
+    }},
+    "availability": { "type": "object", "required": ["startDate", "isActive"], "properties": {
+      "startDate": { "type": "string", "format": "date" }, "expiryDate": { "type": ["string", "null"], "format": "date" }, "isActive": { "type": "boolean" }
+    }},
+    "supplier": { "type": "object", "required": ["name", "email", "phone"], "properties": {
+      "name": { "type": "string", "x-morphism-privacy": "personal" }, "email": { "type": "string", "x-morphism-privacy": "personal" }, "phone": { "type": "string", "x-morphism-privacy": "personal" }
+    }},
+    "metadata": { "type": "object", "required": ["sourceUpdatedAt", "batchCode"], "properties": {
+      "sourceUpdatedAt": { "type": "string", "format": "date-time" }, "batchCode": { "type": "string" }
+    }}
+  }
+}
