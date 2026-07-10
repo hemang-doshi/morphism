@@ -1,10 +1,10 @@
 # Implementation status
 
-Last updated: 2026-07-10
+Last updated: 2026-07-11
 
 ## Current position
 
-Milestones 0–7 are complete. Milestone 8 — execution, compiler, export, and CLI is next.
+Milestones 0–8 are complete. Milestone 9 — hardening and release is next.
 
 ## Completed
 
@@ -58,10 +58,15 @@ Milestones 0–7 are complete. Milestone 8 — execution, compiler, export, and 
 - Clarifications support manual creation, standalone HTML/Markdown/JSON export, offline HTML answer export, validated answer import, complete evidence, and review-only suggestions.
 - Manual drift reports likely rename, removed/added field, mapped type change, closed-enum addition, and null-rate shift; it creates a new draft without modifying the published version.
 - The Review & Publish, Team & Roles, local Sign In, Versions/Diff, and Audit Timeline surfaces are implemented. Audit JSON/CSV export verifies the append-only hash chain; ADR-0007 records the governance boundary.
+- Durable, cancellable, idempotent execution jobs run immutable published or visibly non-production draft contracts through the shared executor and produce JSON/NDJSON/CSV output, JSON/HTML reports, rejected input, optional lineage, checksums, counts, progress, and audit evidence.
+- Execution artifacts have explicit expiry, automatic cleanup, failed-input retention, failed-row rerun, permission-gated downloads, and exact deletion with queue cleanup.
+- Published contracts compile through esbuild into self-contained Node 24+ adapters with embedded contracts, runtime, types, fixtures, reports, provenance, tests, and GitHub Actions; independent-process parity matches internal execution.
+- The CLI implements all PRD commands across five input formats plus project import/export. Portable project bundles preserve adapters, contracts, target schemas, and derived profiles while excluding raw files, provider keys, and AI history.
+- Execution list/detail and Review launch/export surfaces are implemented; ADR-0008 records the shared executor and bundle boundary.
 
 ## Current work
 
-- Build durable execution jobs, output/report generation, standalone TypeScript compilation, project/adapter export, and complete CLI commands.
+- Harden performance, accessibility, visual regression, documentation, support diagnostics, and release packaging.
 
 ## Remaining milestones
 
@@ -161,6 +166,17 @@ Milestone 7 evidence (2026-07-10):
 - `pnpm verify:drift` generated and profiled 5,000-row V1/V2 XLSX workbooks and reported `item_code` → `product_code`, `BACKORDER`, removed `tax_rate`, added `country_of_origin`, embedded-unit weight strings, and barcode null rate 0% → 50%; all mapped breaking changes blocked.
 - Clarification API acceptance exported a standalone HTML packet, imported typed author/timestamp evidence, and returned suggestions with `automaticallyApplied: false`.
 - Playwright inspected Review & Publish in light/dark, Team & Roles, and a 22-event Audit Timeline with a valid chain at 1440×1000. Final console inspection returned zero errors and warnings.
+- `pnpm audit --prod`: no known vulnerabilities.
+
+Milestone 8 evidence (2026-07-11):
+
+- `pnpm check`: lint, strict typecheck, 56 automated tests, and all 20 production package/application builds passed.
+- Shared executor tests cover approved-only mappings, deterministic rerun, quarantine, exact reconciliation, output checksums, lineage, and spreadsheet-formula-neutralized CSV.
+- Compiler parity runs the generated `dist/adapter.mjs` in an independent Node process and compares its output with internal execution. Compilation is independent of the caller working directory.
+- API integration uploads a production fixture, verifies idempotent queue reuse, runs the persistent worker, checks 2 accepted/0 rejected rows, downloads semantically exact output, and exports the published adapter.
+- Database tests round-trip a portable project bundle and verify its privacy manifest excludes raw files, provider keys, and AI history.
+- CLI smoke produced the same canonical output checksum as worker execution with 2 accepted, 0 rejected, and 0 validation issues; migrations remained idempotent across consecutive runs.
+- Playwright inspected empty/populated execution states, a completed production detail, and Review launch/export controls in light/dark themes. Accessibility snapshots retained labelled controls; final console inspection returned zero errors and warnings.
 - `pnpm audit --prod`: no known vulnerabilities.
 
 ## Requirement coverage

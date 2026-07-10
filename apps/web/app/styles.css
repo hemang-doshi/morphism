@@ -2530,6 +2530,106 @@ html[data-theme='dark'] .empty-illustration span {
   font-size: 12px;
   color: var(--muted-ink);
 }
+.execution-list {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--paper);
+}
+.execution-list > a {
+  display: grid;
+  grid-template-columns: 12px minmax(220px, 1.3fr) 180px 160px 150px;
+  gap: 14px;
+  align-items: center;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+}
+.execution-list > a:last-child {
+  border: 0;
+}
+.execution-list i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #9da8a1;
+}
+.execution-list i.completed {
+  background: #3a8a62;
+}
+.execution-list i.failed {
+  background: #be5b49;
+}
+.execution-list i.running {
+  background: #db9b35;
+  box-shadow: 0 0 0 5px color-mix(in srgb, #db9b35 20%, transparent);
+}
+.execution-list p,
+.execution-list time,
+.execution-counts span,
+.execution-progress span {
+  margin: 3px 0;
+  color: var(--muted-ink);
+  font-size: 10px;
+}
+.execution-counts,
+.execution-progress {
+  display: grid;
+  gap: 4px;
+}
+.execution-progress progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.execution-detail-card dl {
+  display: grid;
+  gap: 10px;
+}
+.execution-detail-card dl > div {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.execution-detail-card dt {
+  font-size: 10px;
+  color: var(--muted-ink);
+}
+.execution-detail-card dd {
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+.artifact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0;
+}
+.execution-launch {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: end;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 16px;
+}
+.execution-launch form {
+  display: flex;
+  gap: 10px;
+  align-items: end;
+}
+.execution-launch label {
+  font-size: 10px;
+  color: var(--muted-ink);
+}
+.execution-launch input,
+.execution-launch select {
+  display: block;
+  margin-top: 5px;
+}
+.execution-launch button {
+  white-space: nowrap;
+}
 html[data-theme='dark'] .change-list i.breaking {
   background: #4b211c;
   color: #f0a99d;

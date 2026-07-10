@@ -129,6 +129,36 @@ export default function ReviewPage({ params }: { params: Promise<{ adapterId: st
     );
     event.currentTarget.reset();
   }
+  async function startExecution(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const file = form.get('file');
+    if (!(file instanceof File) || !file.size) return;
+    const payload = new FormData();
+    payload.set('file', file);
+    try {
+      const execution = await api<{ id: string }>(
+        `/api/v1/contracts/${form.get('contractId')}/execute?format=${form.get('format')}&lineage=true`,
+        { method: 'POST', body: payload, headers: { 'idempotency-key': crypto.randomUUID() } },
+      );
+      window.location.assign(`/executions/${execution.id}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Execution could not start.');
+    }
+  }
+  async function exportAdapter(contractId: string) {
+    try {
+      const result = await api<{ directory: string; files: string[] }>(
+        `/api/v1/contracts/${contractId}/export`,
+        { method: 'POST' },
+      );
+      setNotice(
+        `Standalone adapter created at ${result.directory} (${result.files.length} files).`,
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Export failed.');
+    }
+  }
   if (!versions || !workspace)
     return (
       <main className="workspace-shell">
@@ -503,6 +533,34 @@ export default function ReviewPage({ params }: { params: Promise<{ adapterId: st
               >
                 Detect drift from {driftSource.filename}
               </button>
+            )}
+            {published && (
+              <div className="execution-launch">
+                <form onSubmit={(event) => void startExecution(event)}>
+                  <input type="hidden" name="contractId" value={published.id} />
+                  <label>
+                    Run input
+                    <input
+                      name="file"
+                      type="file"
+                      accept=".csv,.tsv,.xlsx,.json,.ndjson"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Output
+                    <select name="format">
+                      <option>json</option>
+                      <option>ndjson</option>
+                      <option>csv</option>
+                    </select>
+                  </label>
+                  <button>Start production run</button>
+                </form>
+                <button className="secondary" onClick={() => void exportAdapter(published.id)}>
+                  Export standalone adapter
+                </button>
+              </div>
             )}
           </section>
         </div>

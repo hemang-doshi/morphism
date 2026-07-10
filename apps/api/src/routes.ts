@@ -1,10 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { contractSchema, mappingSchema } from '@morphism/contract';
 import type { Contract, JsonValue } from '@morphism/contract';
+import { compileAdapterBundle, writeAdapterBundle } from '@morphism/compiler';
 import {
   attachTargetSchema,
   attachSourceToDraft,
@@ -13,6 +21,7 @@ import {
   createAuthSession,
   createClarification,
   createDriftDraft,
+  createExecution,
   clearAIProviderEncryptedSecret,
   createAdapter,
   createAICall,
@@ -22,9 +31,12 @@ import {
   deleteAIHistory,
   deleteAIProviderConfig,
   deleteProject,
+  deleteExecution,
   finishAICall,
   getAdapter,
   getContractVersion,
+  getExecution,
+  getExecutionByIdempotencyKey,
   getAIProviderConfig,
   getProject,
   getSourceArtifact,
@@ -38,7 +50,10 @@ import {
   listClarifications,
   listContractApprovals,
   listContractVersions,
+  listExecutions,
   listWorkspaceMembers,
+  exportProjectBundle,
+  importProjectBundle,
   publishContractVersion,
   recordContractApproval,
   requestContractApproval,
@@ -48,6 +63,8 @@ import {
   saveQualityConfig,
   saveWorkspaceMember,
   saveWorkspaceSettings,
+  cancelExecution,
+  executionArtifactPaths,
   type AIProviderConfigRecord,
   type WorkspaceActor,
   type WorkspaceRole,
@@ -290,7 +307,8 @@ function permittedRoles(url: string, method: string): WorkspaceRole[] | undefine
   if (url.includes('/approve')) return ['owner', 'admin', 'reviewer'];
   if (url.includes('/publish')) return ['owner', 'admin'];
   if (url.includes('/request-approval')) return ['owner', 'admin', 'mapper'];
-  if (url.includes('/execute') || url.includes('/export')) return ['owner', 'admin', 'operator'];
+  if (url.includes('/execute') || url.includes('/export') || url.startsWith('/api/v1/executions'))
+    return ['owner', 'admin', 'operator'];
   if (url.startsWith('/api/v1/projects')) return ['owner', 'admin'];
   if (
     url.includes('/sources') ||
@@ -438,7 +456,8 @@ export async function registerRoutes(
       !current.rawDataAccess &&
       (request.url.includes('/sources') ||
         request.url.includes('/quality') ||
-        request.url.includes('/suggestions'))
+        request.url.includes('/suggestions') ||
+        request.url.includes('/artifacts/'))
     )
       throw fail(403, 'Raw-data access is required for this action.');
     if (request.method === 'GET') return;
@@ -1818,6 +1837,230 @@ export async function registerRoutes(
       });
       if (!draft) throw fail(409, 'Published contract changed before drift analysis completed.');
       return { report, draft, publishedUnchanged: contractChecksum(parsed) === published.checksum };
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:contractId/execute',
+    {
+      schema: {
+        consumes: ['multipart/form-data'],
+        querystring: {
+          type: 'object',
+          properties: {
+            format: { enum: ['json', 'ndjson', 'csv'] },
+            lineage: { type: 'boolean' },
+            selectedSheet: { type: 'string', maxLength: 200 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const contractId = (request.params as { contractId: string }).contractId;
+      if (!getContractVersion(contractId)) throw fail(404, 'Contract version not found.');
+      const idempotencyKey = request.headers['idempotency-key'];
+      if (Array.isArray(idempotencyKey) || (idempotencyKey && idempotencyKey.length > 200)) {
+        throw fail(400, 'Idempotency-Key must be at most 200 characters.');
+      }
+      if (idempotencyKey) {
+        const existing = getExecutionByIdempotencyKey(idempotencyKey);
+        if (existing) return reply.status(202).send(existing);
+      }
+      if (!request.isMultipart()) throw fail(400, 'Expected a multipart execution input.');
+      const part = await request.file();
+      if (!part) throw fail(400, 'Choose an input file.');
+      const bytes = await part.toBuffer();
+      const filename = safeFileName(part.filename);
+      const query = request.query as {
+        format?: 'json' | 'ndjson' | 'csv';
+        lineage?: boolean;
+        selectedSheet?: string;
+      };
+      const tempPath = resolve(workspaceRoot(), '.morphism', 'temp', `execution_${randomUUID()}`);
+      writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
+      const execution = createExecution({
+        contractVersionId: contractId,
+        inputPath: tempPath,
+        inputFilename: filename,
+        mimeType: part.mimetype,
+        ...(query.selectedSheet ? { selectedSheet: query.selectedSheet } : {}),
+        outputFormat: query.format ?? 'json',
+        includeLineage: query.lineage ?? true,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        actorId: actor(request).id,
+      });
+      if (!execution) {
+        unlinkSync(tempPath);
+        throw fail(404, 'Contract version not found.');
+      }
+      return reply.status(202).send(execution);
+    },
+  );
+
+  app.get('/api/v1/executions', async (request) =>
+    listExecutions(Number((request.query as { limit?: string }).limit ?? 100)),
+  );
+  app.get('/api/v1/executions/:executionId', async (request) => {
+    const result = getExecution((request.params as { executionId: string }).executionId);
+    if (!result) throw fail(404, 'Execution not found.');
+    return result;
+  });
+  app.post('/api/v1/executions/:executionId/cancel', async (request) => {
+    const executionId = (request.params as { executionId: string }).executionId;
+    if (!cancelExecution(executionId, actor(request).id))
+      throw fail(409, 'Only queued or running executions can be cancelled.');
+    return { executionId, cancellationRequested: true };
+  });
+  app.post(
+    '/api/v1/executions/:executionId/rerun-failed',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['contractVersionId'],
+          properties: {
+            contractVersionId: { type: 'string', minLength: 1 },
+            format: { enum: ['json', 'ndjson', 'csv'] },
+            lineage: { type: 'boolean' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const source = getExecution((request.params as { executionId: string }).executionId);
+      if (!source?.rejectedPath || !existsSync(source.rejectedPath))
+        throw fail(409, 'This execution has no retained failed rows.');
+      const body = request.body as {
+        contractVersionId: string;
+        format?: 'json' | 'ndjson' | 'csv';
+        lineage?: boolean;
+      };
+      const inputPath = resolve(workspaceRoot(), '.morphism', 'temp', `rerun_${randomUUID()}.json`);
+      copyFileSync(source.rejectedPath, inputPath);
+      const execution = createExecution({
+        contractVersionId: body.contractVersionId,
+        inputPath,
+        inputFilename: `${source.id}.rejected.json`,
+        mimeType: 'application/json',
+        outputFormat: body.format ?? source.outputFormat,
+        includeLineage: body.lineage ?? true,
+        actorId: actor(request).id,
+      });
+      if (!execution) {
+        unlinkSync(inputPath);
+        throw fail(404, 'Rerun contract version not found.');
+      }
+      appendAudit(
+        'execution.failed_rows_rerun',
+        'execution',
+        execution.id,
+        { sourceExecutionId: source.id, contractVersionId: body.contractVersionId },
+        actor(request).id,
+      );
+      return reply.status(202).send(execution);
+    },
+  );
+  app.get('/api/v1/executions/:executionId/artifacts/:kind', async (request, reply) => {
+    const params = request.params as { executionId: string; kind: string };
+    const execution = getExecution(params.executionId);
+    if (!execution) throw fail(404, 'Execution not found.');
+    const artifacts: Record<string, { path: string | null; type: string; name: string }> = {
+      output: {
+        path: execution.outputPath,
+        type:
+          execution.outputFormat === 'csv'
+            ? 'text/csv'
+            : execution.outputFormat === 'ndjson'
+              ? 'application/x-ndjson'
+              : 'application/json',
+        name: `output.${execution.outputFormat}`,
+      },
+      report: { path: execution.reportJsonPath, type: 'application/json', name: 'report.json' },
+      html: { path: execution.reportHtmlPath, type: 'text/html', name: 'report.html' },
+      lineage: {
+        path: execution.lineagePath,
+        type: 'application/x-ndjson',
+        name: 'lineage.ndjson',
+      },
+      rejected: {
+        path: execution.rejectedPath,
+        type: 'application/json',
+        name: 'rejected.input.json',
+      },
+    };
+    const artifact = artifacts[params.kind];
+    if (!artifact?.path || !existsSync(artifact.path)) throw fail(404, 'Artifact not found.');
+    return reply
+      .type(artifact.type)
+      .header('content-disposition', `attachment; filename="${artifact.name}"`)
+      .send(createReadStream(artifact.path));
+  });
+  app.delete('/api/v1/executions/:executionId', async (request, reply) => {
+    const executionId = (request.params as { executionId: string }).executionId;
+    const paths = executionArtifactPaths(executionId);
+    if (!paths) throw fail(404, 'Execution not found.');
+    paths.forEach((path) => {
+      try {
+        unlinkSync(path);
+      } catch {
+        /* already removed */
+      }
+    });
+    if (!deleteExecution(executionId, actor(request).id)) throw fail(404, 'Execution not found.');
+    return reply.status(204).send();
+  });
+
+  app.post('/api/v1/contracts/:contractId/export', async (request, reply) => {
+    const contractId = (request.params as { contractId: string }).contractId;
+    const record = getContractVersion(contractId);
+    if (!record || record.status !== 'published')
+      throw fail(409, 'Only a published contract can export a production adapter.');
+    const parsed = contractSchema.safeParse(record.contract);
+    if (!parsed.success)
+      throw fail(409, 'Published contract is not portable under the current runtime.');
+    const files = await compileAdapterBundle(parsed.data as Contract);
+    const exportId = `bundle_${randomUUID().replaceAll('-', '')}`;
+    const directory = resolve(workspaceRoot(), '.morphism', 'exports', exportId);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeAdapterBundle(directory, files);
+    appendAudit(
+      'contract.exported',
+      'contract_version',
+      contractId,
+      { exportId, fileCount: files.length, contractChecksum: record.checksum },
+      actor(request).id,
+    );
+    return reply.status(201).send({
+      exportId,
+      directory,
+      contractId,
+      checksum: record.checksum,
+      files: files.map((file) => file.path),
+    });
+  });
+
+  app.get('/api/v1/projects/:projectId/export', async (request, reply) => {
+    const projectId = (request.params as { projectId: string }).projectId;
+    const bundle = exportProjectBundle(projectId);
+    if (!bundle) throw fail(404, 'Project not found.');
+    return reply
+      .type('application/json')
+      .header('content-disposition', `attachment; filename="${projectId}.morphism.json"`)
+      .send(bundle);
+  });
+
+  app.post(
+    '/api/v1/projects/import',
+    {
+      bodyLimit: 20 * 1024 * 1024,
+      schema: { body: { type: 'object', additionalProperties: true } },
+    },
+    async (request, reply) => {
+      try {
+        return reply.status(201).send(importProjectBundle(request.body, actor(request).id));
+      } catch (error) {
+        throw fail(400, error instanceof Error ? error.message : 'Project bundle import failed.');
+      }
     },
   );
 

@@ -4,7 +4,7 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 
 | PRD area | Requirement IDs | Owning milestone | Implementation | Verification | Status |
 |---|---|---:|---|---|---|
-| Projects and adapters | FR-PROJ-001…006 | 3 | SQLite repositories and project/adapter UI | Repository/API tests and browser journey | Verified except portable export (M8) |
+| Projects and adapters | FR-PROJ-001…006 | 3, 8 | SQLite repositories, UI, privacy-safe portable project bundle | Repository/API tests and browser journey | Verified |
 | Source ingestion | FR-SRC-001…012 | 2–3 | Parser/profiler, upload worker, profile/override UI | Unit/scale/repository tests and live upload | Verified |
 | Target schema | FR-TGT-001…007 | 3 | `packages/schema`, versioned repository, synchronized setup UI | Schema/API tests and browser round-trip | Verified except breaking impact analysis (M7) |
 | Mapping suggestions | FR-MAP-001…010 | 4–5 | Deterministic matcher, Mapping Studio, scoped memory, validated BYOK proposals | Matcher/provider/API/repository tests and browser journey | Verified |
@@ -13,7 +13,7 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | Validation | FR-VAL-001…005 | 1, 6 | Shared validation runtime, builder, masking, failure policies | Validation/pipeline/API tests and browser journey | Verified |
 | Reconciliation | FR-REC-001…003 | 1, 6–7 | Exact checks and builder | Pipeline tests and browser journey | Checks verified; exception ownership due M7 |
 | Test generation | FR-TST-001…006 | 6–7 | Test Bench, explicit golden acceptance, edge suggestions | Pipeline/API tests and browser journey | Verified except publication gate (M7) |
-| Execution | FR-EXE-001…010 | 8 | — | — | Planned |
+| Execution | FR-EXE-001…010 | 8 | Shared executor, SQLite queue, worker, artifacts, reports, CLI, standalone compiler | Executor/compiler/API-worker parity tests and browser journey | Verified |
 | Versioning and drift | FR-VER-001…011 | 7 | Immutable versions, typed diff/recommendation, profile drift drafts | Governance/repository/API tests and browser review | Verified |
 | Roles and approvals | FR-RBAC-001…009 | 7 | Personal/team identity, roles, raw permission, checksum approvals, publication gates | Repository/API tests and team UI | Verified |
 | Clarification | FR-CLR-001…007 | 4, 7 | Version-scoped evidence and offline HTML/Markdown/JSON packets | Governance/API tests and review UI | Verified |
@@ -88,7 +88,7 @@ Every functional requirement and acceptance criterion will have at least one Giv
 |---|---|---|---|
 | FR-PROJ-001, 002, 004, 006 | SQLite repositories, API routes, dashboard/project modals, active draft creation, hash-chained deletion audit | Repository/API tests and browser create flow | Verified |
 | FR-PROJ-003 | One active draft ID per adapter and immutable checksummed published versions | Repository/API tests | Verified |
-| FR-PROJ-005 | Portable project bundle | — | Planned M8 |
+| FR-PROJ-005 | Portable project bundle | Version-remapped JSON bundle with contracts, schemas, and derived profiles; explicit privacy manifest | Repository export/import round-trip | Verified |
 | FR-TGT-001…006 | `packages/schema`, normalization API, three-mode synchronized editor, reusable/versioned target rows | Schema/API tests and browser visual round-trip | Verified |
 | FR-TGT-007 | Typed target diff and breaking drift-created draft | Governance/API tests | Verified |
 | AC-004 target import | Canonical 31-leaf target schema seed plus JSON Schema/sample/visual input modes | Schema tests and browser save | Verified |

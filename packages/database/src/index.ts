@@ -39,6 +39,7 @@ export {
   authSessions,
   clarificationItems,
   contractVersions,
+  executions,
   jobs,
   mappingMemory,
   memberships,

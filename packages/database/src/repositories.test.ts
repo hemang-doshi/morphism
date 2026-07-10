@@ -11,9 +11,11 @@ import {
   createProject,
   createSourceArtifact,
   deleteProject,
+  exportProjectBundle,
   getAdapter,
   getContractVersion,
   getProject,
+  importProjectBundle,
   listAuditEvents,
   listClarifications,
   listContractApprovals,
@@ -75,6 +77,22 @@ describe('project and adapter repositories', () => {
     expect(listMappingMemory(adapter!.id)).toMatchObject([
       { targetPath: 'sku', sourceNames: ['item_code'], aliases: ['vendor_sku'], approvals: 1 },
     ]);
+    const bundle = exportProjectBundle(project.id)!;
+    expect(bundle).toMatchObject({
+      format: 'morphism.project.bundle.v1',
+      privacy: {
+        rawFilesIncluded: false,
+        providerKeysIncluded: false,
+        aiHistoryIncluded: false,
+      },
+    });
+    expect(JSON.stringify(bundle)).not.toContain('encrypted_path');
+    const imported = importProjectBundle(bundle);
+    expect(imported).toMatchObject({ name: 'Acme catalogue (imported)', adapterCount: 1 });
+    expect(getProject(imported.id)?.adapters[0]).toMatchObject({ name: 'Products' });
+    expect(listAuditEvents().events.map((event) => event.action)).toEqual(
+      expect.arrayContaining(['project.exported', 'project.imported']),
+    );
     expect(deleteProject(project.id)).toBe(true);
     const { sqlite } = openDatabase();
     expect(

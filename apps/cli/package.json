@@ -3,8 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "morphism": "./dist/main.js" },
-  "exports": { ".": "./src/index.ts" },
+  "bin": {
+    "morphism": "./dist/main.js"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
     "dev": "tsx src/main.ts",
     "build": "tsc -p tsconfig.json",
@@ -14,7 +18,11 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@morphism/compiler": "workspace:*",
     "@morphism/contract": "workspace:*",
+    "@morphism/database": "workspace:*",
+    "@morphism/executor": "workspace:*",
+    "@morphism/governance": "workspace:*",
     "@morphism/parsers": "workspace:*",
     "@morphism/profiler": "workspace:*",
     "@morphism/reconciliation": "workspace:*",

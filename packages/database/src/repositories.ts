@@ -239,6 +239,235 @@ export function deleteProject(projectId: string): boolean {
   }
 }
 
+export function exportProjectBundle(projectId: string): Record<string, unknown> | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const project = sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as
+      Record<string, unknown> | undefined;
+    if (!project) return undefined;
+    const adapters = sqlite
+      .prepare('SELECT * FROM adapters WHERE project_id=? ORDER BY created_at')
+      .all(projectId) as Record<string, unknown>[];
+    const adapterIds = adapters.map((item) => String(item.id));
+    const contracts = adapterIds.flatMap(
+      (adapterId) =>
+        sqlite
+          .prepare('SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY created_at')
+          .all(adapterId) as Record<string, unknown>[],
+    );
+    const targetIds = [
+      ...new Set(
+        contracts
+          .map((item) => item.target_schema_id)
+          .filter(Boolean)
+          .map(String),
+      ),
+    ];
+    const targets = targetIds.map(
+      (targetId) =>
+        sqlite.prepare('SELECT * FROM target_schemas WHERE id=?').get(targetId) as Record<
+          string,
+          unknown
+        >,
+    );
+    const sources = adapterIds.flatMap(
+      (adapterId) =>
+        sqlite
+          .prepare(
+            'SELECT id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,selected_sheet,profile_json,status,created_at FROM source_artifacts WHERE adapter_id=? ORDER BY created_at',
+          )
+          .all(adapterId) as Record<string, unknown>[],
+    );
+    const bundle = {
+      format: 'morphism.project.bundle.v1',
+      exportedAt: now(),
+      project,
+      adapters,
+      contracts,
+      targets,
+      sources,
+      privacy: { rawFilesIncluded: false, providerKeysIncluded: false, aiHistoryIncluded: false },
+    };
+    appendAuditWith(sqlite, 'project.exported', 'project', projectId, {
+      bundleFingerprint: contractChecksum(bundle),
+      adapterCount: adapters.length,
+    });
+    return bundle;
+  } finally {
+    sqlite.close();
+  }
+}
+
+export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): ProjectRecord {
+  if (
+    !bundle ||
+    typeof bundle !== 'object' ||
+    (bundle as Record<string, unknown>).format !== 'morphism.project.bundle.v1'
+  )
+    throw new Error('Unsupported project bundle format.');
+  const data = bundle as {
+    project: Record<string, unknown>;
+    adapters: Record<string, unknown>[];
+    contracts: Record<string, unknown>[];
+    targets: Record<string, unknown>[];
+    sources: Record<string, unknown>[];
+  };
+  if (
+    !data.project ||
+    !Array.isArray(data.adapters) ||
+    !Array.isArray(data.contracts) ||
+    !Array.isArray(data.targets) ||
+    !Array.isArray(data.sources)
+  )
+    throw new Error('Project bundle is incomplete.');
+  if (data.adapters.length > 100 || data.contracts.length > 1000 || data.sources.length > 1000)
+    throw new Error('Project bundle exceeds V1 limits.');
+  const { sqlite } = openDatabase();
+  const projectId = id('prj');
+  const timestamp = now();
+  const adapterMap = new Map<string, string>();
+  const targetMap = new Map<string, string>();
+  const sourceMap = new Map<string, string>();
+  const contractMap = new Map<string, string>();
+  try {
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare(
+        "INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES (?,'org_local',?,?,?,'active',?,?,?)",
+      )
+      .run(
+        projectId,
+        `${String(data.project.name ?? 'Imported project')} (imported)`,
+        String(data.project.description ?? ''),
+        String(data.project.partner_name ?? ''),
+        actorId,
+        timestamp,
+        timestamp,
+      );
+    for (const target of data.targets) {
+      const next = id('tgt');
+      targetMap.set(String(target.id), next);
+      sqlite
+        .prepare(
+          "INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES (?,'org_local',?,?,?,?,?,?)",
+        )
+        .run(
+          next,
+          `${String(target.name)} · imported ${projectId.slice(-6)}`,
+          Number(target.version),
+          String(target.schema_json),
+          String(target.checksum),
+          actorId,
+          timestamp,
+        );
+    }
+    for (const adapter of data.adapters) {
+      const next = id('adp');
+      adapterMap.set(String(adapter.id), next);
+      sqlite
+        .prepare(
+          'INSERT INTO adapters(id,project_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+        )
+        .run(
+          next,
+          projectId,
+          String(adapter.name),
+          String(adapter.description ?? ''),
+          timestamp,
+          timestamp,
+        );
+    }
+    for (const source of data.sources) {
+      const next = id('src');
+      sourceMap.set(String(source.id), next);
+      const adapterId = adapterMap.get(String(source.adapter_id));
+      if (!adapterId) throw new Error('Bundle source references an unknown adapter.');
+      sqlite
+        .prepare(
+          "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,selected_sheet,retention_mode,profile_json,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,'imported_profile',?,'ready',?,?)",
+        )
+        .run(
+          next,
+          adapterId,
+          String(source.filename),
+          String(source.format),
+          String(source.checksum),
+          Number(source.size_bytes),
+          source.row_count === null ? null : Number(source.row_count),
+          source.field_count === null ? null : Number(source.field_count),
+          source.selected_sheet === null ? null : String(source.selected_sheet),
+          source.profile_json === null ? null : String(source.profile_json),
+          actorId,
+          timestamp,
+        );
+    }
+    for (const contract of data.contracts) {
+      const next = id('ctv');
+      contractMap.set(String(contract.id), next);
+      const adapterId = adapterMap.get(String(contract.adapter_id));
+      if (!adapterId) throw new Error('Bundle contract references an unknown adapter.');
+      sqlite
+        .prepare(
+          'INSERT INTO contract_versions(id,adapter_id,semantic_version,status,contract_json,checksum,source_artifact_id,target_schema_id,created_by,created_at,published_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        )
+        .run(
+          next,
+          adapterId,
+          contract.semantic_version === null ? null : String(contract.semantic_version),
+          String(contract.status),
+          String(contract.contract_json),
+          contract.checksum === null ? null : String(contract.checksum),
+          contract.source_artifact_id === null
+            ? null
+            : (sourceMap.get(String(contract.source_artifact_id)) ?? null),
+          contract.target_schema_id === null
+            ? null
+            : (targetMap.get(String(contract.target_schema_id)) ?? null),
+          actorId,
+          timestamp,
+          contract.published_at === null ? null : String(contract.published_at),
+        );
+    }
+    for (const adapter of data.adapters) {
+      const next = adapterMap.get(String(adapter.id))!;
+      const active =
+        adapter.active_draft_version_id === null
+          ? null
+          : (contractMap.get(String(adapter.active_draft_version_id)) ?? null);
+      const latest =
+        adapter.latest_published_version_id === null
+          ? null
+          : (contractMap.get(String(adapter.latest_published_version_id)) ?? null);
+      sqlite
+        .prepare(
+          'UPDATE adapters SET active_draft_version_id=?,latest_published_version_id=? WHERE id=?',
+        )
+        .run(active, latest, next);
+    }
+    appendAuditWith(
+      sqlite,
+      'project.imported',
+      'project',
+      projectId,
+      { sourceFingerprint: contractChecksum(bundle), adapterCount: data.adapters.length },
+      actorId,
+    );
+    sqlite.exec('COMMIT');
+    return mapProject({
+      ...(sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as Record<
+        string,
+        unknown
+      >),
+      adapter_count: data.adapters.length,
+    });
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
 export function createAdapter(
   projectId: string,
   input: { name: string; description?: string },
@@ -1518,6 +1747,270 @@ export function createDriftDraft(input: {
   } finally {
     sqlite.close();
   }
+}
+
+export type ExecutionRecord = {
+  id: string;
+  contractVersionId: string;
+  sourceArtifactId: string | null;
+  jobId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  production: boolean;
+  outputFormat: 'json' | 'ndjson' | 'csv';
+  inputFilename: string;
+  inputChecksum: string | null;
+  outputChecksum: string | null;
+  acceptedRows: number;
+  rejectedRows: number;
+  outputPath: string | null;
+  reportJsonPath: string | null;
+  reportHtmlPath: string | null;
+  lineagePath: string | null;
+  rejectedPath: string | null;
+  error: unknown;
+  startedAt: string | null;
+  completedAt: string | null;
+  expiresAt: string | null;
+  traceId: string;
+  createdBy: string;
+  createdAt: string;
+  progress: number;
+  cancellationRequested: boolean;
+};
+
+export function createExecution(input: {
+  contractVersionId: string;
+  sourceArtifactId?: string;
+  inputPath: string;
+  inputFilename: string;
+  mimeType: string;
+  selectedSheet?: string;
+  outputFormat: 'json' | 'ndjson' | 'csv';
+  includeLineage: boolean;
+  idempotencyKey?: string;
+  actorId: string;
+}): ExecutionRecord | undefined {
+  const { sqlite } = openDatabase();
+  const executionId = id('exe');
+  const jobId = id('job');
+  const traceId = id('trc');
+  const timestamp = now();
+  try {
+    if (input.idempotencyKey) {
+      const existing = getExecutionByIdempotencyKeyWith(sqlite, input.idempotencyKey);
+      if (existing) return existing;
+    }
+    const contract = sqlite
+      .prepare('SELECT status FROM contract_versions WHERE id=?')
+      .get(input.contractVersionId) as { status: string } | undefined;
+    if (!contract) return undefined;
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare(
+        "INSERT INTO jobs(id,type,status,payload,progress,trace_id,created_at,updated_at) VALUES (?,'execute_contract','queued',?,0,?,?,?)",
+      )
+      .run(
+        jobId,
+        json({
+          executionId,
+          inputPath: input.inputPath,
+          mimeType: input.mimeType,
+          selectedSheet: input.selectedSheet,
+          outputFormat: input.outputFormat,
+          includeLineage: input.includeLineage,
+        }),
+        traceId,
+        timestamp,
+        timestamp,
+      );
+    sqlite
+      .prepare(
+        "INSERT INTO executions(id,contract_version_id,source_artifact_id,job_id,status,production,output_format,input_filename,idempotency_key,expires_at,trace_id,created_by,created_at) VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        executionId,
+        input.contractVersionId,
+        input.sourceArtifactId ?? null,
+        jobId,
+        contract.status === 'published' ? 1 : 0,
+        input.outputFormat,
+        input.inputFilename,
+        input.idempotencyKey ?? null,
+        new Date(Date.now() + 86_400_000).toISOString(),
+        traceId,
+        input.actorId,
+        timestamp,
+      );
+    appendAuditWith(
+      sqlite,
+      'execution.queued',
+      'execution',
+      executionId,
+      {
+        contractVersionId: input.contractVersionId,
+        production: contract.status === 'published',
+        outputFormat: input.outputFormat,
+        lineage: input.includeLineage,
+      },
+      input.actorId,
+    );
+    sqlite.exec('COMMIT');
+    return mapExecution(
+      sqlite
+        .prepare(
+          'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.id=?',
+        )
+        .get(executionId) as Record<string, unknown>,
+    );
+  } catch (error) {
+    try {
+      sqlite.exec('ROLLBACK');
+    } catch {
+      /* no transaction */
+    }
+    throw error;
+  } finally {
+    try {
+      sqlite.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+export function getExecutionByIdempotencyKey(key: string): ExecutionRecord | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    return getExecutionByIdempotencyKeyWith(sqlite, key);
+  } finally {
+    sqlite.close();
+  }
+}
+
+function getExecutionByIdempotencyKeyWith(
+  sqlite: ReturnType<typeof openDatabase>['sqlite'],
+  key: string,
+): ExecutionRecord | undefined {
+  const row = sqlite
+    .prepare(
+      'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.idempotency_key=?',
+    )
+    .get(key) as Record<string, unknown> | undefined;
+  return row ? mapExecution(row) : undefined;
+}
+
+export function getExecution(executionId: string): ExecutionRecord | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite
+      .prepare(
+        'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.id=?',
+      )
+      .get(executionId) as Record<string, unknown> | undefined;
+    return row ? mapExecution(row) : undefined;
+  } finally {
+    sqlite.close();
+  }
+}
+export function listExecutions(limit = 100): ExecutionRecord[] {
+  const { sqlite } = openDatabase();
+  try {
+    return (
+      sqlite
+        .prepare(
+          'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id ORDER BY e.created_at DESC LIMIT ?',
+        )
+        .all(Math.min(500, Math.max(1, limit))) as Record<string, unknown>[]
+    ).map(mapExecution);
+  } finally {
+    sqlite.close();
+  }
+}
+export function cancelExecution(executionId: string, actorId: string): boolean {
+  const { sqlite } = openDatabase();
+  try {
+    const result = sqlite
+      .prepare(
+        "UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE id=(SELECT job_id FROM executions WHERE id=?) AND status IN ('queued','running')",
+      )
+      .run(now(), executionId);
+    if (result.changes)
+      appendAuditWith(sqlite, 'execution.cancel_requested', 'execution', executionId, {}, actorId);
+    return Boolean(result.changes);
+  } finally {
+    sqlite.close();
+  }
+}
+export function executionArtifactPaths(executionId: string): string[] | undefined {
+  const record = getExecution(executionId);
+  if (!record) return undefined;
+  return [
+    record.outputPath,
+    record.reportJsonPath,
+    record.reportHtmlPath,
+    record.lineagePath,
+    record.rejectedPath,
+  ].filter((item): item is string => Boolean(item));
+}
+export function deleteExecution(executionId: string, actorId: string): boolean {
+  const { sqlite } = openDatabase();
+  try {
+    sqlite.exec('BEGIN IMMEDIATE');
+    const existing = sqlite.prepare('SELECT job_id FROM executions WHERE id=?').get(executionId) as
+      { job_id: string } | undefined;
+    if (!existing) {
+      sqlite.exec('ROLLBACK');
+      return false;
+    }
+    const result = sqlite.prepare('DELETE FROM executions WHERE id=?').run(executionId);
+    sqlite.prepare('DELETE FROM jobs WHERE id=?').run(existing.job_id);
+    appendAuditWith(
+      sqlite,
+      'execution.deleted',
+      'execution',
+      executionId,
+      { artifactsDeleted: true },
+      actorId,
+    );
+    sqlite.exec('COMMIT');
+    return Boolean(result.changes);
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
+function mapExecution(row: Record<string, unknown>): ExecutionRecord {
+  return {
+    id: String(row.id),
+    contractVersionId: String(row.contract_version_id),
+    sourceArtifactId: row.source_artifact_id === null ? null : String(row.source_artifact_id),
+    jobId: String(row.job_id),
+    status: String(row.status) as ExecutionRecord['status'],
+    production: Boolean(row.production),
+    outputFormat: String(row.output_format) as ExecutionRecord['outputFormat'],
+    inputFilename: String(row.input_filename),
+    inputChecksum: row.input_checksum === null ? null : String(row.input_checksum),
+    outputChecksum: row.output_checksum === null ? null : String(row.output_checksum),
+    acceptedRows: Number(row.accepted_rows),
+    rejectedRows: Number(row.rejected_rows),
+    outputPath: row.output_path === null ? null : String(row.output_path),
+    reportJsonPath: row.report_json_path === null ? null : String(row.report_json_path),
+    reportHtmlPath: row.report_html_path === null ? null : String(row.report_html_path),
+    lineagePath: row.lineage_path === null ? null : String(row.lineage_path),
+    rejectedPath: row.rejected_path === null ? null : String(row.rejected_path),
+    error: row.error_json === null ? null : JSON.parse(String(row.error_json)),
+    startedAt: row.started_at === null ? null : String(row.started_at),
+    completedAt: row.completed_at === null ? null : String(row.completed_at),
+    expiresAt: row.expires_at === null ? null : String(row.expires_at),
+    traceId: String(row.trace_id),
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    progress: Number(row.progress),
+    cancellationRequested: Boolean(row.cancellation_requested),
+  };
 }
 
 export type AuditRecord = {

@@ -57,10 +57,12 @@ export function migrateDatabase(): string {
     CREATE INDEX IF NOT EXISTS approvals_contract_idx ON approvals(contract_version_id,created_at);
     CREATE TABLE IF NOT EXISTS auth_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS auth_sessions_expiry_idx ON auth_sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY, contract_version_id TEXT NOT NULL REFERENCES contract_versions(id), source_artifact_id TEXT REFERENCES source_artifacts(id), job_id TEXT NOT NULL REFERENCES jobs(id), status TEXT NOT NULL, production INTEGER NOT NULL DEFAULT 0, output_format TEXT NOT NULL, input_filename TEXT NOT NULL, input_checksum TEXT, output_checksum TEXT, accepted_rows INTEGER NOT NULL DEFAULT 0, rejected_rows INTEGER NOT NULL DEFAULT 0, output_path TEXT, report_json_path TEXT, report_html_path TEXT, lineage_path TEXT, rejected_path TEXT, error_json TEXT, idempotency_key TEXT UNIQUE, started_at TEXT, completed_at TEXT, expires_at TEXT, trace_id TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS executions_contract_created_idx ON executions(contract_version_id,created_at);
     INSERT OR IGNORE INTO organisations(id,name,mode,policy_json,created_at,updated_at) VALUES ('org_local','Personal workspace','personal','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO users(id,email,display_name,status,created_at) VALUES ('usr_local','owner@morphism.local','Local owner','active',CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local','usr_local','owner',1,CURRENT_TIMESTAMP);
-    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0005',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0005', updated_at=CURRENT_TIMESTAMP;
+    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0006',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0006', updated_at=CURRENT_TIMESTAMP;
     COMMIT;
   `);
   sqlite.close();

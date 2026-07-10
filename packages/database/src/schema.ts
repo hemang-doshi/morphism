@@ -225,6 +225,40 @@ export const authSessions = sqliteTable('auth_sessions', {
   lastSeenAt: text('last_seen_at').notNull(),
 });
 
+export const executions = sqliteTable('executions', {
+  id: text('id').primaryKey(),
+  contractVersionId: text('contract_version_id')
+    .notNull()
+    .references(() => contractVersions.id),
+  sourceArtifactId: text('source_artifact_id').references(() => sourceArtifacts.id),
+  jobId: text('job_id')
+    .notNull()
+    .references(() => jobs.id),
+  status: text('status').notNull(),
+  production: integer('production', { mode: 'boolean' }).notNull(),
+  outputFormat: text('output_format').notNull(),
+  inputFilename: text('input_filename').notNull(),
+  inputChecksum: text('input_checksum'),
+  outputChecksum: text('output_checksum'),
+  acceptedRows: integer('accepted_rows').notNull(),
+  rejectedRows: integer('rejected_rows').notNull(),
+  outputPath: text('output_path'),
+  reportJsonPath: text('report_json_path'),
+  reportHtmlPath: text('report_html_path'),
+  lineagePath: text('lineage_path'),
+  rejectedPath: text('rejected_path'),
+  errorJson: text('error_json'),
+  idempotencyKey: text('idempotency_key').unique(),
+  startedAt: text('started_at'),
+  completedAt: text('completed_at'),
+  expiresAt: text('expires_at'),
+  traceId: text('trace_id').notNull(),
+  createdBy: text('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: text('created_at').notNull(),
+});
+
 export const systemState = sqliteTable('system_state', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),

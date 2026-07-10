@@ -13,7 +13,9 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@morphism/contract": "workspace:*",
     "@morphism/database": "workspace:*",
+    "@morphism/executor": "workspace:*",
     "@morphism/parsers": "workspace:*",
     "@morphism/profiler": "workspace:*",
     "@morphism/security": "workspace:*"

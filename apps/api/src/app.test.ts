@@ -1,14 +1,21 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   attachSourceToDraft,
+  createAdapter,
+  createProject,
   createSourceArtifact,
+  getContractVersion,
   migrateDatabase,
   openDatabase,
+  publishContractVersion,
 } from '@morphism/database';
+import { parseContractYaml } from '@morphism/contract';
 import type { AIResponse } from '@morphism/provider-sdk';
 
 import { buildApp } from './app.js';
@@ -21,6 +28,106 @@ afterEach(() => {
 });
 
 describe('local API foundation', () => {
+  it('queues an idempotent production execution, runs it in the worker, and serves verifiable artifacts', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-execution-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+    const project = createProject({ name: 'Execution test' });
+    const adapter = createAdapter(project.id, { name: 'Supplier catalogue' })!;
+    const draft = getContractVersion(adapter.activeDraftVersionId)!;
+    const example = parseContractYaml(
+      readFileSync(
+        new URL('../../../examples/supplier-catalogue/contract.yaml', import.meta.url),
+        'utf8',
+      ),
+    );
+    const published = publishContractVersion({
+      contractId: draft.id,
+      semanticVersion: '1.0.0',
+      contract: { ...example, metadata: { ...example.metadata, status: 'published' } },
+      actorId: 'usr_local',
+    })!.published;
+    const app = await buildApp();
+    const boundary = '----morphism-execution-test';
+    const input = readFileSync(
+      new URL('../../../examples/supplier-catalogue/fixtures/core.input.json', import.meta.url),
+    );
+    const payload = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="input.json"\r\nContent-Type: application/json\r\n\r\n`,
+      ),
+      input,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const request = {
+      method: 'POST' as const,
+      url: `/api/v1/contracts/${published.id}/execute?format=json&lineage=true`,
+      headers: {
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+        'idempotency-key': 'execution-test-one',
+      },
+      payload,
+    };
+    const queued = await app.inject(request);
+    expect(queued.statusCode).toBe(202);
+    const execution = queued.json() as { id: string; production: boolean };
+    expect(execution.production).toBe(true);
+    expect((await app.inject(request)).json()).toMatchObject({ id: execution.id });
+
+    const workspace = fileURLToPath(new URL('../../../', import.meta.url));
+    const worker = spawn(
+      process.execPath,
+      ['--import', 'tsx', fileURLToPath(new URL('../../worker/src/worker.ts', import.meta.url))],
+      { cwd: workspace, env: { ...process.env, MORPHISM_HOME: home }, stdio: 'pipe' },
+    );
+    let completed: Record<string, unknown> | undefined;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      await new Promise((done) => setTimeout(done, 50));
+      const response = await app.inject({
+        method: 'GET',
+        url: `/api/v1/executions/${execution.id}`,
+      });
+      const current = response.json() as Record<string, unknown>;
+      if (['completed', 'failed'].includes(String(current.status))) {
+        completed = current;
+        break;
+      }
+    }
+    worker.kill('SIGTERM');
+    await new Promise<void>((done) => worker.once('exit', () => done()));
+    expect(completed).toMatchObject({
+      status: 'completed',
+      production: true,
+      acceptedRows: 2,
+      rejectedRows: 0,
+      progress: 100,
+    });
+    const output = await app.inject({
+      method: 'GET',
+      url: `/api/v1/executions/${execution.id}/artifacts/output`,
+    });
+    expect(output.statusCode).toBe(200);
+    expect(output.json()).toEqual(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            '../../../examples/supplier-catalogue/fixtures/core.expected.json',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      ),
+    );
+    const exported = await app.inject({
+      method: 'POST',
+      url: `/api/v1/contracts/${published.id}/export`,
+    });
+    expect(exported.statusCode).toBe(201);
+    expect(exported.json()).toMatchObject({ contractId: published.id });
+    await app.close();
+  }, 15_000);
+
   it('reports database health with the public schema', async () => {
     const home = mkdtempSync(join(tmpdir(), 'morphism-api-test-'));
     homes.push(home);
