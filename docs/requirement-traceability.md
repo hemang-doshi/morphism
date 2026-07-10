@@ -27,4 +27,36 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | AC-001 fresh start foundation | `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `apps/*`, `packages/database` | `migrations.test.ts`, `app.test.ts`; install/build/dev/live health smoke 2026-07-10 | Foundation verified; sample seeding due M3 |
 | AC-026 designed landing and empty dashboard | `apps/web/app/page.tsx`, `apps/web/app/dashboard/page.tsx`, `theme-toggle.tsx`, `styles.css` | Playwright semantic snapshot and visual inspection, light/dark, zero final console errors 2026-07-10 | Foundation states verified; all V1 pages due later milestones |
 
+## Deterministic core evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-TRN-001 typed AST | `packages/contract/src/types.ts`, `schema.ts` | `contract.test.ts`, `transform.test.ts` | Verified |
+| FR-TRN-002 no arbitrary code | Contract discriminated union; `packages/transform/src/index.ts` | Unsupported `javascript` operation rejection | Verified |
+| FR-TRN-003 restricted expressions | `TransformNode.expression` accepts only row fields, literals, lookup tables, and closed operators | Complete operation test | Verified |
+| FR-TRN-004 resource-limited deterministic expressions | Operation/depth/string/regex limits in transform runtime | Budget, regex, deterministic rerun, fast-check tests | Verified |
+| FR-TRN-005 no transformation network calls | Framework-independent transform package exposes no provider/network interface | Code inspection; complete operation test | Verified |
+| FR-TRN-006 fixed currency only | `parse_currency`, `currency_to_minor`, exact Decimal.js configuration | INR localized currency and rounding tests | Verified |
+| FR-TRN-007 one source to multiple targets | Contract mapping model permits repeated source references | Schema test; UI scenario due M4 | Implemented, UI pending |
+| FR-TRN-008 multiple sources to one target | `sources[]`, `concatenate`, `coalesce`, `nested_object`, expression AST | Canonical title coalesce and complete-operation tests | Verified |
+| FR-TRN-009 lossy transformations flagged | Mapping `lossy` property | Canonical currency mapping parse test | Implemented, UI pending M4 |
+| FR-TRN-010 reversibility classification | Mapping `reversible` full/partial/none/boolean compatibility | Contract round-trip with canonical classifications | Implemented, UI pending M4 |
+| FR-VAL-001 error/warning rules | Contract validation severity and issue runtime | `validation.test.ts` | Verified |
+| FR-VAL-002 execution policy primitives | `partitionRows`, invalid-row indexes; default quarantine used by CLI | CLI golden execution and validation tests | Core verified; policy UI/job due M6/M8 |
+| FR-VAL-003 decimal arithmetic | Decimal.js-only numeric validation and transformation | Exact arithmetic, minimum, precision tests | Verified |
+| FR-VAL-004 actionable error reports | `ValidationIssue` row/field/rule/value/message/remediation | `validation.test.ts` | Verified |
+| FR-VAL-005 sensitive masking | `ValidationOptions.rawDataPermission/sensitiveFields` | Masked and permitted-value tests | Verified |
+| FR-REC-001 blocking/informational checks | Reconciliation severity model | `reconciliation.test.ts` | Verified |
+| FR-REC-002 reason and approval for exceptions | Contract approval model supports records; exception entity due M7 | — | Partial, due M7 |
+| FR-REC-003 version-scoped exceptions | Contract-version ownership due M7 | — | Planned M7 |
+| FR-TST-001 publishable test definitions | Contract fixtures and mandatory test requirements | Canonical contract round-trip/CLI deterministic rerun | Core implemented; publication gate due M7 |
+| FR-TST-005 golden updates explicit | Golden fixture is a reviewed repository artifact; no update code path | CLI compares without mutation | Core verified; audited accept action due M6 |
+| FR-TST-006 blocking tests gate publication | Test results available; publication gate due M7 | — | Planned M7 |
+| AC-009 mapping completion core | Required target list and mapping model | Canonical contract maps all required core targets | Core verified; UI due M4 |
+| AC-011 validation core | Required/minimum/enum/uniqueness runtime | Validation tests | Core verified; full canonical XLSX due M6 |
+| AC-012 quarantine core | `partitionRows` and CLI classification | CLI golden execution | Core verified; full job/report due M6/M8 |
+| AC-013 reconciliation core | Exact counts and sums | Reconciliation and CLI tests | Verified for core fixture |
+| AC-014 tests core | Round-trip, mapping definition, rerun, golden fixture, validation, reconciliation | 15 tests and CLI `test` | Core verified; generated test bench due M6 |
+| AC-025 manual deterministic core | No provider dependency in contract/transform/validation/reconciliation/CLI | CLI run with AI disabled | Core verified; complete UI workflow due later milestones |
+
 Every functional requirement and acceptance criterion will have at least one Given/When/Then automated or documented manual test before V1 completion.

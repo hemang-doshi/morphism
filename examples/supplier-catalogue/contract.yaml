@@ -1,0 +1,92 @@
+spec: morphism.contract.v1
+metadata:
+  name: canonical-supplier-catalogue
+  version: 0.1.0
+  status: draft
+  description: Hand-authored deterministic core fixture for the canonical V1 workflow.
+source:
+  format: json
+  fingerprint: sha256:CANONICAL_SOURCE_V1
+  fields:
+    item_code: { type: string, required: true }
+    product_name: { type: string }
+    alternate_title: { type: string }
+    mrp: { type: string, semantic_hint: currency_amount }
+    stock_status: { type: string, observed_values: [IN_STOCK, OUT, LOW] }
+    weight: { type: decimal }
+    weight_unit: { type: string }
+    available_on: { type: string }
+target:
+  fingerprint: sha256:CANONICAL_TARGET_V1
+  required_fields: [product.sku, product.title, pricing.listPriceMinor, inventory.availability]
+mappings:
+  - id: map_sku
+    target: product.sku
+    sources: [item_code]
+    transform: { op: trim, input: { op: field, name: item_code } }
+    status: approved
+    reversible: true
+  - id: map_title
+    target: product.title
+    sources: [product_name, alternate_title]
+    transform:
+      op: trim
+      input:
+        op: coalesce
+        inputs: [{ op: field, name: product_name }, { op: field, name: alternate_title }]
+    status: approved
+    reversible: partial
+  - id: map_price
+    target: pricing.listPriceMinor
+    sources: [mrp]
+    transform: { op: currency_to_minor, input: { op: field, name: mrp }, currency: INR, rounding: half_up }
+    assumptions:
+      - id: assumption_mrp
+        text: MRP is the undiscounted list price in Indian rupees.
+    status: approved
+    reversible: partial
+    lossy: true
+  - id: map_stock
+    target: inventory.availability
+    sources: [stock_status]
+    transform:
+      op: lookup
+      input: { op: field, name: stock_status }
+      table: { IN_STOCK: AVAILABLE, LOW: LOW_STOCK, OUT: UNAVAILABLE }
+      on_missing: reject
+    status: approved
+    reversible: partial
+  - id: map_weight
+    target: shipping.weightGrams
+    sources: [weight, weight_unit]
+    transform: { op: unit_convert, value: { op: field, name: weight }, unit: { op: field, name: weight_unit }, to: g }
+    status: approved
+    reversible: true
+  - id: map_date
+    target: availability.startDate
+    sources: [available_on]
+    transform: { op: parse_date, input: { op: field, name: available_on }, formats: [DD/MM/YYYY, YYYY-MM-DD] }
+    status: approved
+    reversible: partial
+validations:
+  - { id: val_sku_required, target: product.sku, rule: { op: required }, severity: error }
+  - { id: val_sku_unique, target: product.sku, rule: { op: unique }, severity: error }
+  - { id: val_price_positive, target: pricing.listPriceMinor, rule: { op: minimum, value: 0 }, severity: error }
+  - { id: val_stock_enum, target: inventory.availability, rule: { op: enum, values: [AVAILABLE, LOW_STOCK, UNAVAILABLE] }, severity: error }
+reconciliation:
+  - { id: rec_rows, op: row_count, expectation: input_equals_accepted_plus_rejected, severity: error }
+  - { id: rec_price_sum, op: sum, field: pricing.listPriceMinor, expected: 249800, tolerance: { type: absolute, value: 0 }, severity: error }
+tests:
+  fixtures:
+    - { input: ./fixtures/core.input.json, expected: ./fixtures/core.expected.json }
+  requirements: { deterministic_rerun: true, mapping_completeness: true, target_schema: true }
+approvals:
+  policy: self
+  records: []
+compatibility:
+  recommended_change: minor
+  runtime_major: 1
+provenance:
+  generated_by: morphism
+  application_version: 0.1.0
+  ai: { suggestions_used: false, calls: [] }

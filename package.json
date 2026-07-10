@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "pnpm migrate && turbo dev",
     "migrate": "pnpm --filter @morphism/database migrate",
+    "morphism": "tsx apps/cli/src/main.ts",
     "build": "turbo build",
     "typecheck": "turbo typecheck",
     "lint": "turbo lint",

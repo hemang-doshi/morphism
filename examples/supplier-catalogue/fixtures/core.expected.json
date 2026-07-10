@@ -1,0 +1,4 @@
+[
+  { "product": { "sku": "SKU-001", "title": "First product" }, "pricing": { "listPriceMinor": 124900 }, "inventory": { "availability": "AVAILABLE" }, "shipping": { "weightGrams": "1250" }, "availability": { "startDate": "2026-07-10" } },
+  { "product": { "sku": "SKU-002", "title": "Second product" }, "pricing": { "listPriceMinor": 124900 }, "inventory": { "availability": "LOW_STOCK" }, "shipping": { "weightGrams": "500" }, "availability": { "startDate": "2026-07-11" } }
+]

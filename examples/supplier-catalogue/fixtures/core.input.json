@@ -1,0 +1,4 @@
+[
+  { "item_code": " SKU-001 ", "product_name": "First product", "mrp": "₹1,249.00", "stock_status": "IN_STOCK", "weight": "1.25", "weight_unit": "kg", "available_on": "10/07/2026" },
+  { "item_code": "SKU-002", "alternate_title": "Second product", "mrp": "₹1,249.00", "stock_status": "LOW", "weight": "500", "weight_unit": "g", "available_on": "2026-07-11" }
+]

@@ -9,7 +9,7 @@
     "start": "node dist/worker.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run src --passWithNoTests",
     "clean": "rm -rf dist"
   },
   "dependencies": {
