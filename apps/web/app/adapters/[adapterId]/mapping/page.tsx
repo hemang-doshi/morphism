@@ -2,13 +2,8 @@
 
 import { use, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import {
-  api,
-  type Adapter,
-  type Project,
-  type Source,
-  type TargetField,
-} from '../../../lib/api';
+import { MessageResponse } from '@/components/ai-elements/message';
+import { api, type Adapter, type Project, type Source, type TargetField } from '../../../lib/api';
 import { WorkspaceNav } from '../../../workspace-nav';
 
 type MappingStatus =
@@ -69,6 +64,44 @@ type Suggestion = {
   risks: string[];
 };
 type Snapshot = { mappings: Mapping[]; ignored: Ignored[] };
+type AIProvider = {
+  id: string;
+  provider: string;
+  model: string;
+  endpointHost: string;
+  secretStatus: string;
+};
+type PrivacyPreview = {
+  provider: string;
+  model: string;
+  endpointHost: string;
+  fields: Array<{
+    name: string;
+    type: string;
+    description?: string;
+    nullRate: number;
+    uniqueRate: number;
+    patterns: string[];
+    samples: unknown[];
+    masked: boolean;
+  }>;
+  excluded: Array<{ name: string; reason: string }>;
+  targetFields: Array<{ path: string; type: string; required: boolean; description?: string }>;
+  outboundPayload: Record<string, unknown>;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedCost?: number;
+  contextFingerprint: string;
+  retentionWarning: string;
+  rawValuesIncluded: false;
+};
+type AIResult = {
+  callId: string;
+  proposals: Mapping[];
+  clarifications: Array<{ id: string; question: string; targets: string[]; sources: string[] }>;
+  provenance: Record<string, unknown>;
+  usage: { inputTokens: number; outputTokens: number };
+};
 
 export default function MappingStudio({ params }: { params: Promise<{ adapterId: string }> }) {
   const { adapterId } = use(params);
@@ -86,6 +119,13 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
   const [past, setPast] = useState<Snapshot[]>([]);
   const [future, setFuture] = useState<Snapshot[]>([]);
   const [ignoreReason, setIgnoreReason] = useState('');
+  const [providers, setProviders] = useState<AIProvider[]>([]);
+  const [providerConfigId, setProviderConfigId] = useState('');
+  const [privacyPreview, setPrivacyPreview] = useState<PrivacyPreview | null>(null);
+  const [excludedFields, setExcludedFields] = useState<string[]>([]);
+  const [excludedSamples, setExcludedSamples] = useState<Record<string, number[]>>({});
+  const [previewStale, setPreviewStale] = useState(false);
+  const [aiResult, setAIResult] = useState<AIResult | null>(null);
   const sourceScroll = useRef<HTMLDivElement>(null);
   const targetScroll = useRef<HTMLDivElement>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -100,6 +140,14 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
         setError(reason instanceof Error ? reason.message : 'Mapping workspace unavailable.'),
       );
   }, [adapterId]);
+  useEffect(() => {
+    void api<AIProvider[]>('/api/v1/ai/providers')
+      .then((items) => {
+        setProviders(items);
+        setProviderConfigId((current) => current || items[0]?.id || '');
+      })
+      .catch(() => setProviders([]));
+  }, []);
   const source = data?.sources.find((item) => item.status === 'ready' && item.profile);
   const sourceFields = useMemo(
     () =>
@@ -239,6 +287,97 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
       setBusy('');
     }
   }
+  async function reviewAIContext(nextFields = excludedFields, nextSamples = excludedSamples) {
+    if (!providerConfigId) return;
+    setBusy('Preparing Privacy Preview…');
+    setError('');
+    try {
+      const result = await api<{ preview: PrivacyPreview }>(
+        `/api/v1/adapters/${adapterId}/suggestions/ai/preview`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            providerConfigId,
+            excludedFields: nextFields,
+            excludedSamples: nextSamples,
+          }),
+        },
+      );
+      setPrivacyPreview(result.preview);
+      setPreviewStale(false);
+      setAIResult(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Privacy Preview failed.');
+    } finally {
+      setBusy('');
+    }
+  }
+  function removeField(name: string) {
+    setExcludedFields((items) => [...new Set([...items, name])]);
+    setPreviewStale(true);
+  }
+  function removeSample(name: string, index: number) {
+    const alreadyRemoved = new Set(excludedSamples[name] ?? []);
+    const originalIndex =
+      source?.profile?.fields
+        .find((field) => field.name === name)
+        ?.maskedSamples.map((_, itemIndex) => itemIndex)
+        .filter((itemIndex) => !alreadyRemoved.has(itemIndex))[index] ?? index;
+    setExcludedSamples((items) => ({
+      ...items,
+      [name]: [...new Set([...(items[name] ?? []), originalIndex])],
+    }));
+    setPreviewStale(true);
+  }
+  async function runAI() {
+    if (!privacyPreview || previewStale) return;
+    setBusy('Waiting for configured provider…');
+    setError('');
+    try {
+      const result = await api<AIResult>(`/api/v1/adapters/${adapterId}/suggestions/ai/run`, {
+        method: 'POST',
+        body: JSON.stringify({
+          providerConfigId,
+          previewFingerprint: privacyPreview.contextFingerprint,
+          excludedFields,
+          excludedSamples,
+        }),
+      });
+      setAIResult(result);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Provider request failed.');
+    } finally {
+      setBusy('');
+    }
+  }
+  function addAIProposals() {
+    if (!aiResult) return;
+    const protectedTargets = new Set(
+      mappings
+        .filter((item) => item.status === 'approved' || item.locked)
+        .map((item) => item.target),
+    );
+    const proposals = aiResult.proposals.filter((item) => !protectedTargets.has(item.target));
+    apply({
+      mappings: [
+        ...mappings.filter(
+          (item) =>
+            protectedTargets.has(item.target) ||
+            !proposals.some((proposal) => proposal.target === item.target),
+        ),
+        ...proposals.map(
+          (item) =>
+            ({
+              ...item,
+              status: item.status === 'approved' ? 'suggested' : item.status,
+            }) as Mapping,
+        ),
+      ],
+      ignored,
+    });
+    setPrivacyPreview(null);
+    setAIResult(null);
+  }
   function createManual() {
     if (!selectedTarget || !selectedSources.length) return;
     const transform =
@@ -373,6 +512,19 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                 >
                   {busy || 'Run deterministic matcher'}
                 </button>
+                {providers.length ? (
+                  <button
+                    className="button ai-button"
+                    onClick={() => void reviewAIContext()}
+                    disabled={Boolean(busy)}
+                  >
+                    ✦ Improve with AI
+                  </button>
+                ) : (
+                  <a className="button secondary" href="/settings">
+                    Configure AI provider
+                  </a>
+                )}
               </div>
             </header>
             <section className="coverage-rail" aria-label="Mapping coverage">
@@ -694,11 +846,23 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                     </div>
                     <div>
                       <dt>Evidence</dt>
-                      <dd>{activeMapping.suggestion?.evidence.join(' · ') || 'manual decision'}</dd>
+                      <dd>
+                        {activeMapping.suggestion
+                          ? activeMapping.suggestion.evidence.map((item) => (
+                              <MessageResponse key={item}>{item}</MessageResponse>
+                            ))
+                          : 'manual decision'}
+                      </dd>
                     </div>
                     <div>
                       <dt>Risks</dt>
-                      <dd>{activeMapping.suggestion?.risks.join(' · ') || 'none recorded'}</dd>
+                      <dd>
+                        {activeMapping.suggestion?.risks.length
+                          ? activeMapping.suggestion.risks.map((item) => (
+                              <MessageResponse key={item}>{item}</MessageResponse>
+                            ))
+                          : 'none recorded'}
+                      </dd>
                     </div>
                   </dl>
                 </div>
@@ -759,6 +923,210 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                 </section>
               </div>
             </details>
+            {privacyPreview && (
+              <div className="modal-backdrop privacy-backdrop" role="presentation">
+                <section
+                  className="modal privacy-preview-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="privacy-preview-title"
+                >
+                  <header>
+                    <div>
+                      <p className="eyebrow">Explicit outbound boundary</p>
+                      <h2 id="privacy-preview-title">Privacy Preview</h2>
+                      <p>
+                        Review the exact context. Nothing is sent until you approve this
+                        fingerprint.
+                      </p>
+                    </div>
+                    <button
+                      className="modal-close"
+                      aria-label="Close Privacy Preview"
+                      onClick={() => {
+                        setPrivacyPreview(null);
+                        setAIResult(null);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </header>
+                  <div className="preview-provider-row">
+                    <label>
+                      Provider
+                      <select
+                        value={providerConfigId}
+                        onChange={(event) => {
+                          setProviderConfigId(event.target.value);
+                          setPreviewStale(true);
+                        }}
+                      >
+                        {providers.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.provider} · {item.model} · {item.endpointHost}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <dl>
+                      <div>
+                        <dt>Input</dt>
+                        <dd>~{privacyPreview.estimatedInputTokens.toLocaleString()} tokens</dd>
+                      </div>
+                      <div>
+                        <dt>Output cap</dt>
+                        <dd>{privacyPreview.estimatedOutputTokens.toLocaleString()} tokens</dd>
+                      </div>
+                      <div>
+                        <dt>Cost estimate</dt>
+                        <dd>
+                          {privacyPreview.estimatedCost === undefined
+                            ? 'pricing not configured'
+                            : `$${privacyPreview.estimatedCost.toFixed(6)}`}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                  <div className="privacy-warning">
+                    <strong>Provider retention warning</strong>
+                    <span>{privacyPreview.retentionWarning}</span>
+                  </div>
+                  {!aiResult ? (
+                    <>
+                      <div className="preview-columns">
+                        <section>
+                          <header>
+                            <strong>{privacyPreview.fields.length} source fields included</strong>
+                            <span>masked samples only · raw values off</span>
+                          </header>
+                          <div className="preview-field-list">
+                            {privacyPreview.fields.map((field) => (
+                              <article key={field.name}>
+                                <header>
+                                  <div>
+                                    <strong>{field.name}</strong>
+                                    <code>{field.type}</code>
+                                  </div>
+                                  <button onClick={() => removeField(field.name)}>
+                                    Remove field
+                                  </button>
+                                </header>
+                                {field.description && <p>{field.description}</p>}
+                                <small>
+                                  {Math.round(field.nullRate * 100)}% null ·{' '}
+                                  {Math.round(field.uniqueRate * 100)}% unique ·{' '}
+                                  {field.patterns.join(', ') || 'no pattern signal'}
+                                </small>
+                                <div className="sample-chips">
+                                  {field.samples.map((sample, index) => (
+                                    <button
+                                      key={`${field.name}-${index}`}
+                                      onClick={() => removeSample(field.name, index)}
+                                      title="Remove this sample"
+                                    >
+                                      <span>{String(sample)}</span> ×
+                                    </button>
+                                  ))}
+                                  {!field.samples.length && <i>No samples included</i>}
+                                </div>
+                              </article>
+                            ))}
+                          </div>
+                        </section>
+                        <section>
+                          <header>
+                            <strong>{privacyPreview.excluded.length} fields excluded</strong>
+                            <span>policy and user removals</span>
+                          </header>
+                          <div className="excluded-list">
+                            {privacyPreview.excluded.map((field) => (
+                              <div key={field.name}>
+                                <strong>{field.name}</strong>
+                                <span>{field.reason}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <details className="raw-payload">
+                            <summary>Exact raw outbound JSON</summary>
+                            <pre>{JSON.stringify(privacyPreview.outboundPayload, null, 2)}</pre>
+                          </details>
+                        </section>
+                      </div>
+                      <footer className="preview-actions">
+                        <span className={previewStale ? 'stale-fingerprint' : 'exact-fingerprint'}>
+                          {previewStale
+                            ? 'Context changed — refresh required'
+                            : `Exact fingerprint ${privacyPreview.contextFingerprint.slice(0, 18)}…`}
+                        </span>
+                        <button
+                          className="button secondary"
+                          onClick={() => void reviewAIContext()}
+                          disabled={Boolean(busy)}
+                        >
+                          {busy || 'Refresh exact preview'}
+                        </button>
+                        <button
+                          className="button primary"
+                          onClick={() => void runAI()}
+                          disabled={Boolean(busy) || previewStale}
+                        >
+                          {busy || 'Approve and send this context'}
+                        </button>
+                      </footer>
+                    </>
+                  ) : (
+                    <section className="ai-review">
+                      <header>
+                        <div>
+                          <p className="eyebrow">Provider response validated</p>
+                          <h3>{aiResult.proposals.length} proposals require review</h3>
+                        </div>
+                        <span>Nothing has changed in your draft.</span>
+                      </header>
+                      {aiResult.clarifications.length > 0 && (
+                        <div className="ai-clarifications">
+                          <strong>Clarification questions</strong>
+                          {aiResult.clarifications.map((item) => (
+                            <MessageResponse key={item.id}>{item.question}</MessageResponse>
+                          ))}
+                        </div>
+                      )}
+                      <div className="ai-proposal-list">
+                        {aiResult.proposals.map((proposal) => (
+                          <article key={proposal.id}>
+                            <header>
+                              <strong>
+                                {proposal.sources.join(' + ')} → {proposal.target}
+                              </strong>
+                              <i className={`mapping-state ${proposal.status}`}>
+                                {proposal.status.replaceAll('_', ' ')}
+                              </i>
+                            </header>
+                            <MessageResponse>
+                              {proposal.suggestion?.evidence.join('\n\n') ||
+                                'No model evidence supplied.'}
+                            </MessageResponse>
+                            <footer>
+                              <span>
+                                Combined confidence{' '}
+                                {Math.round((proposal.suggestion?.combined_confidence ?? 0) * 100)}%
+                              </span>
+                              <span>Model contribution capped at 20%</span>
+                            </footer>
+                          </article>
+                        ))}
+                      </div>
+                      <footer className="preview-actions">
+                        <span>This user action adds proposals as unapproved draft decisions.</span>
+                        <button className="button primary" onClick={addAIProposals}>
+                          Add proposals to draft
+                        </button>
+                      </footer>
+                    </section>
+                  )}
+                </section>
+              </div>
+            )}
           </>
         )}
       </section>

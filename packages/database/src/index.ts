@@ -30,5 +30,20 @@ export function openDatabase() {
 }
 
 export * from './repositories.js';
-export { adapters, auditEvents, contractVersions, jobs, mappingMemory, memberships, organisations, projects, sourceArtifacts, systemState, targetSchemas, users } from './schema.js';
+export {
+  adapters,
+  aiCalls,
+  aiProviderConfigs,
+  auditEvents,
+  contractVersions,
+  jobs,
+  mappingMemory,
+  memberships,
+  organisations,
+  projects,
+  sourceArtifacts,
+  systemState,
+  targetSchemas,
+  users,
+} from './schema.js';
 export { migrateDatabase } from './migrations.js';

@@ -7,7 +7,7 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | Projects and adapters | FR-PROJ-001…006 | 3 | SQLite repositories and project/adapter UI | Repository/API tests and browser journey | Verified except portable export (M8) |
 | Source ingestion | FR-SRC-001…012 | 2–3 | Parser/profiler, upload worker, profile/override UI | Unit/scale/repository tests and live upload | Verified |
 | Target schema | FR-TGT-001…007 | 3 | `packages/schema`, versioned repository, synchronized setup UI | Schema/API tests and browser round-trip | Verified except breaking impact analysis (M7) |
-| Mapping suggestions | FR-MAP-001…010 | 4–5 | Deterministic matcher, Mapping Studio, scoped memory | Matcher/API/repository tests and browser journey | Deterministic/manual scope verified; AI signals due M5 |
+| Mapping suggestions | FR-MAP-001…010 | 4–5 | Deterministic matcher, Mapping Studio, scoped memory, validated BYOK proposals | Matcher/provider/API/repository tests and browser journey | Verified |
 | Transformations | FR-TRN-001…010 | 1, 4 | Typed runtime plus Studio recipes/raw AST editor | Runtime tests and browser multi-source edit | Verified |
 | Preview | FR-PRV-001…006 | 6 | — | — | Planned |
 | Validation | FR-VAL-001…005 | 1, 6 | — | — | Planned |
@@ -107,3 +107,19 @@ Every functional requirement and acceptance criterion will have at least one Giv
 | FR-TRN-007…010 | Multi-source/manual decisions, reusable sources, lossy and reversibility display, raw closed-AST editing | Browser two-source `coalesce` plus API schema validation | Verified |
 | AC-009 manual mapping | Virtualized 38→31 canonical Studio and validated deterministic transform editor | Live matcher, manual replacement, undo/redo | Verified for M4; complete required approval set due full journey |
 | AC-025 offline mapping | Matcher, memory, Studio, and transform editor have no provider dependency | Browser run with no provider key | Verified for mapping stage |
+
+## BYOK AI evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-MAP-002, 004 model evidence | `@morphism/provider-sdk` structured proposals combined with deterministic suggestions at an 80/20 cap | Provider and API mocked-response tests | Verified |
+| FR-SRC-010 never share externally | Privacy preparation excludes secret, restricted, and never-shareable fields before payload construction | Provider/API exact-payload assertions | Verified |
+| AI 10.1–10.3 provider configuration and key storage | Direct four-provider abstraction; session/environment/encrypted key modes; write-only API; settings UI | Security/API tests and settings browser inspection | Verified |
+| AI 10.5–10.6 Privacy Preview/default policy | Readable/raw payload, type/privacy tokens, field/sample removal, endpoint/tokens/cost/retention, exact fingerprint | Provider/API tests and light/dark browser flow | Verified |
+| AI 10.7 structured response | Strict proposal schema, known-field checks, closed transform schema | Unsupported operation and unknown-field tests | Verified |
+| AI 10.8 confidence | `combineAIWithDeterministic` caps model contribution at 20% | Ambiguous-price mocked API test | Verified |
+| AI 10.9 failure/history | No fallback, redacted error, metadata-only independently deletable ledger | API code paths and Privacy Console | Verified |
+| AI 10.10 provenance | Provider/model/host/template/context/response/timestamp/user and acceptance arrays returned with proposals | API mocked-flow assertion and code inspection | Verified |
+| AC-006 AI privacy preview | Exact outbound context is tokenized and excludes blocked fields | API acceptance and browser raw-view flow | Verified |
+| AC-007 AI structured suggestions | Mocked response is validated and displayed with evidence/combined confidence | Provider/API tests; AI Elements response rendering | Verified |
+| AC-008 no automatic semantic approval | Ambiguous price proposal remains `needs_clarification`; draft is unchanged until explicit add | API acceptance test | Verified |

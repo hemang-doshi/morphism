@@ -21,6 +21,7 @@
     "@morphism/contract": "workspace:*",
     "@morphism/matcher": "workspace:*",
     "@morphism/parsers": "workspace:*",
+    "@morphism/provider-sdk": "workspace:*",
     "@morphism/schema": "workspace:*",
     "@morphism/security": "workspace:*",
     "fastify": "latest"

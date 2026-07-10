@@ -47,10 +47,14 @@ export function migrateDatabase(): string {
     CREATE TABLE IF NOT EXISTS audit_events (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), actor_id TEXT NOT NULL, action TEXT NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, metadata_json TEXT NOT NULL, previous_hash TEXT, event_hash TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mapping_memory (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), target_schema_id TEXT NOT NULL REFERENCES target_schemas(id), target_path TEXT NOT NULL, source_names_json TEXT NOT NULL, source_signature TEXT NOT NULL, transform_json TEXT NOT NULL, aliases_json TEXT NOT NULL DEFAULT '[]', approvals INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, UNIQUE(organisation_id,target_schema_id,target_path,source_signature));
     CREATE INDEX IF NOT EXISTS mapping_memory_target_idx ON mapping_memory(organisation_id,target_schema_id,target_path);
+    CREATE TABLE IF NOT EXISTS ai_provider_configs (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), provider TEXT NOT NULL, model TEXT NOT NULL, endpoint TEXT, encrypted_secret TEXT, config_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ai_provider_configs_org_idx ON ai_provider_configs(organisation_id,updated_at);
+    CREATE TABLE IF NOT EXISTS ai_calls (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), project_id TEXT REFERENCES projects(id) ON DELETE SET NULL, provider_config_id TEXT REFERENCES ai_provider_configs(id) ON DELETE SET NULL, task TEXT NOT NULL, prompt_template_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL, response_fingerprint TEXT, token_estimate INTEGER NOT NULL, cost_estimate TEXT, status TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ai_calls_org_created_idx ON ai_calls(organisation_id,created_at);
     INSERT OR IGNORE INTO organisations(id,name,mode,policy_json,created_at,updated_at) VALUES ('org_local','Personal workspace','personal','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO users(id,email,display_name,status,created_at) VALUES ('usr_local','owner@morphism.local','Local owner','active',CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local','usr_local','owner',1,CURRENT_TIMESTAMP);
-    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0003',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0003', updated_at=CURRENT_TIMESTAMP;
+    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0004',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0004', updated_at=CURRENT_TIMESTAMP;
     COMMIT;
   `);
   sqlite.close();

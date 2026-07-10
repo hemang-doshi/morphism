@@ -25,8 +25,12 @@ describe('local database migration', () => {
     }
 
     const { sqlite } = openDatabase();
-    expect(sqlite.prepare('SELECT value FROM system_state WHERE key = ?').get('schema_version')).toEqual({ value: '0003' });
-    expect(sqlite.prepare('SELECT mode FROM organisations WHERE id = ?').get('org_local')).toEqual({ mode: 'personal' });
+    expect(
+      sqlite.prepare('SELECT value FROM system_state WHERE key = ?').get('schema_version'),
+    ).toEqual({ value: '0004' });
+    expect(sqlite.prepare('SELECT mode FROM organisations WHERE id = ?').get('org_local')).toEqual({
+      mode: 'personal',
+    });
     sqlite.close();
   });
 });

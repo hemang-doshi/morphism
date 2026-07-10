@@ -1,0 +1,28 @@
+{
+  "name": "@morphism/provider-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run src",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^3.0.96",
+    "@ai-sdk/google": "^3.0.91",
+    "@ai-sdk/openai": "^3.0.83",
+    "@ai-sdk/openai-compatible": "^2.0.59",
+    "@morphism/contract": "workspace:*",
+    "@morphism/matcher": "workspace:*",
+    "@morphism/schema": "workspace:*",
+    "@morphism/security": "workspace:*",
+    "ai": "^6.0.222",
+    "zod": "latest"
+  }
+}

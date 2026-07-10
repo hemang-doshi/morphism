@@ -6,6 +6,8 @@
     "moduleResolution": "Bundler",
     "incremental": true,
     "plugins": [{ "name": "next" }],
+    "baseUrl": ".",
+    "paths": { "@/*": ["./*"] },
     "noEmit": true
   },
   "include": ["next-env.d.ts", ".next/types/**/*.ts", "**/*.ts", "**/*.tsx"],

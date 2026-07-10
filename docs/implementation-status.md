@@ -4,7 +4,7 @@ Last updated: 2026-07-10
 
 ## Current position
 
-Milestones 0–4 are complete. Milestone 5 — BYOK AI control plane is next.
+Milestones 0–5 are complete. Milestone 6 — preview, validation, reconciliation, and tests is next.
 
 ## Completed
 
@@ -41,17 +41,21 @@ Milestones 0–4 are complete. Milestone 5 — BYOK AI control plane is next.
 - The signature three-column Mapping Studio provides independently virtualized source/target lists, accessible SVG connector cards, search, coverage and issue rails, manual one-to-many/many-to-one mapping, validated AST editing, mapping states, approvals, locks, ignore reasons, and debounced local autosave.
 - Undo/redo, reversible/lossy indicators, deterministic confidence evidence, and organisation/target-schema-scoped mapping memory with aliases and approved transformations are implemented.
 - Mapping contract states and suggestion provenance are now portable contract fields; ADR-0004 records the evidence and memory model.
+- Direct OpenAI, Anthropic, Gemini, and OpenAI-compatible provider adapters are isolated in `@morphism/provider-sdk` with strict structured output, known-field and closed-AST validation, explicit time/token limits, and no automatic fallback.
+- Provider secrets are write-only to the browser and support memory-only sessions, environment variables, or domain-separated AES-256-GCM persistence gated by `MORPHISM_MASTER_KEY`.
+- The exact Privacy Preview masks every default sample, excludes detected secrets plus restricted/never-shareable fields, supports per-field/per-sample removal, estimates tokens and configured cost, and requires a fresh context fingerprint before send.
+- AI proposals combine deterministic evidence with a model signal capped at 20%, remain unapproved, and enter the mapping draft only through a separate user action.
+- AI provider settings, fixed-data connection tests, provenance/call metadata, independently deletable AI history, and the Privacy Console are available in the local UI; ADR-0005 records the trust boundary.
 
 ## Current work
 
-- Build the explicit BYOK AI control plane, provider configuration, privacy preview, redaction/minimization, structured proposal validation, provenance, budgets, and failure behavior.
+- Build side-by-side preview, lineage, validation/reconciliation builders, quarantine policy, golden/generated test cases, and the Test Bench.
 
 ## Remaining milestones
 
-1. Preview, validation, reconciliation, and tests.
-2. Versions, approvals, audit, and drift.
-3. Execution, compiler, export, and CLI.
-4. Hardening and release.
+1. Versions, approvals, audit, and drift.
+2. Execution, compiler, export, and CLI.
+3. Hardening and release.
 
 ## Blockers
 
@@ -115,6 +119,16 @@ Milestone 4 evidence (2026-07-10):
 - Approving and locking decisions persisted transformations and aliases in mapping memory; a subsequent matcher run reused `product.sku` memory at 0.995 confidence.
 - TanStack Virtual rendered only the visible/overscan rows in both independent field lists; accessible snapshots retained labelled listbox, option, connector, transformation, and status controls.
 - Playwright visual inspection covered populated Mapping Studio in light and dark themes at 1440×1000; final console inspection returned zero errors and warnings.
+- `pnpm audit --prod`: no known vulnerabilities.
+
+Milestone 5 evidence (2026-07-10):
+
+- `pnpm check`: lint, strict typecheck, 44 automated tests, and all 16 production package/application builds passed.
+- Provider tests use AI SDK mock models for structured mapping and fixed connection responses; no paid provider call is made in CI or milestone verification.
+- API acceptance verifies write-only session secrets, exact/fresh privacy fingerprints, default tokenized samples, secret and never-share exclusions, strict response processing, no automatic approval, unchanged draft state, and redacted call metadata.
+- AES-256-GCM provider-key tests cover round-trip, tamper rejection, and a key domain distinct from retained source files.
+- OpenAI-compatible endpoint tests reject credentialed URLs, non-HTTP schemes, non-local cleartext, and link-local targets; the fetch path rejects redirects.
+- Playwright verified settings, ephemeral-key messaging, Privacy Console, exact raw JSON disclosure control, field removal, stale-send disabling, refreshed fingerprints, and masked samples in light/dark themes. Final browser console contained development info only, with zero errors or warnings.
 - `pnpm audit --prod`: no known vulnerabilities.
 
 ## Requirement coverage
