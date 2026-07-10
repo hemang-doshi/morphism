@@ -413,6 +413,61 @@ export function saveMappingDraft(
   }
 }
 
+export function saveQualityConfig(
+  adapterId: string,
+  input: {
+    failurePolicy: 'quarantine' | 'reject' | 'fail_job';
+    validations: unknown[];
+    reconciliation: unknown[];
+    fixtures: unknown[];
+  },
+): unknown | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const adapter = sqlite
+      .prepare('SELECT active_draft_version_id FROM adapters WHERE id=?')
+      .get(adapterId) as { active_draft_version_id: string } | undefined;
+    if (!adapter) return undefined;
+    const row = sqlite
+      .prepare('SELECT contract_json FROM contract_versions WHERE id=?')
+      .get(adapter.active_draft_version_id) as { contract_json: string };
+    const draft = JSON.parse(row.contract_json) as Record<string, unknown>;
+    draft.validations = input.validations;
+    draft.reconciliation = input.reconciliation;
+    draft.quality = { failurePolicy: input.failurePolicy, fixtures: input.fixtures };
+    const timestamp = now();
+    sqlite.exec('BEGIN IMMEDIATE');
+    sqlite
+      .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
+      .run(json(draft), adapter.active_draft_version_id);
+    sqlite.prepare('UPDATE adapters SET updated_at=? WHERE id=?').run(timestamp, adapterId);
+    appendAuditWith(
+      sqlite,
+      'quality.config_saved',
+      'contract_version',
+      adapter.active_draft_version_id,
+      {
+        adapterId,
+        failurePolicy: input.failurePolicy,
+        validationCount: input.validations.length,
+        reconciliationCount: input.reconciliation.length,
+        fixtureCount: input.fixtures.length,
+      },
+    );
+    sqlite.exec('COMMIT');
+    return draft;
+  } catch (error) {
+    try {
+      sqlite.exec('ROLLBACK');
+    } catch {
+      /* no transaction */
+    }
+    throw error;
+  } finally {
+    sqlite.close();
+  }
+}
+
 export function listMappingMemory(adapterId: string): Array<{
   targetPath: string;
   sourceNames: string[];

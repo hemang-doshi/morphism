@@ -69,6 +69,7 @@ export type FieldProfile = {
   neverShareable: boolean;
   maskedSamples: unknown[];
 };
+export type PreviewRow = { index: number; kinds: string[]; values: Record<string, unknown> };
 export type Profile = {
   rowCount: number;
   fieldCount: number;
@@ -76,6 +77,7 @@ export type Profile = {
   representativeRows: number[];
   failingRows: number[];
   outlierRows: number[];
+  previewRows?: PreviewRow[];
   fingerprint: string;
 };
 export type TargetField = {

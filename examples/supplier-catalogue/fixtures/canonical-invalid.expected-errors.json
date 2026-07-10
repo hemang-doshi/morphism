@@ -1,0 +1,16 @@
+{
+  "accepted": 1,
+  "quarantined": 6,
+  "categories": [
+    "missing_sku",
+    "negative_price",
+    "impossible_date",
+    "duplicate_barcode",
+    "unknown_enum",
+    "malformed_weight"
+  ],
+  "reconciliation": {
+    "input_equals_accepted_plus_rejected": true,
+    "difference": 0
+  }
+}

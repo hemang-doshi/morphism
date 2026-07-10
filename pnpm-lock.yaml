@@ -69,6 +69,9 @@ importers:
       '@morphism/parsers':
         specifier: workspace:*
         version: link:../../packages/parsers
+      '@morphism/pipeline':
+        specifier: workspace:*
+        version: link:../../packages/pipeline
       '@morphism/provider-sdk':
         specifier: workspace:*
         version: link:../../packages/provider-sdk
@@ -235,6 +238,24 @@ importers:
       fast-check:
         specifier: latest
         version: 4.9.0
+
+  packages/pipeline:
+    dependencies:
+      '@morphism/contract':
+        specifier: workspace:*
+        version: link:../contract
+      '@morphism/reconciliation':
+        specifier: workspace:*
+        version: link:../reconciliation
+      '@morphism/schema':
+        specifier: workspace:*
+        version: link:../schema
+      '@morphism/transform':
+        specifier: workspace:*
+        version: link:../transform
+      '@morphism/validation':
+        specifier: workspace:*
+        version: link:../validation
 
   packages/profiler:
     dependencies:

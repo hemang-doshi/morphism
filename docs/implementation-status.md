@@ -4,7 +4,7 @@ Last updated: 2026-07-10
 
 ## Current position
 
-Milestones 0–5 are complete. Milestone 6 — preview, validation, reconciliation, and tests is next.
+Milestones 0–6 are complete. Milestone 7 — versions, approvals, audit, and drift is next.
 
 ## Completed
 
@@ -46,16 +46,21 @@ Milestones 0–5 are complete. Milestone 6 — preview, validation, reconciliati
 - The exact Privacy Preview masks every default sample, excludes detected secrets plus restricted/never-shareable fields, supports per-field/per-sample removal, estimates tokens and configured cost, and requires a fresh context fingerprint before send.
 - AI proposals combine deterministic evidence with a model signal capped at 20%, remain unapproved, and enter the mapping draft only through a separate user action.
 - AI provider settings, fixed-data connection tests, provenance/call metadata, independently deletable AI history, and the Privacy Console are available in the local UI; ADR-0005 records the trust boundary.
+- Profiles now retain at most 1,000 privacy-masked derived preview rows selected from representative, failing, outlier, rare-enum, missing-identifier, and duplicate-identifier evidence.
+- The shared deterministic quality pipeline produces partial target previews, field lineage, actionable issues, target-schema and custom validation, explicit quarantine/reject/fail-job policies, and exact reconciliation.
+- The Preview workbench provides bounded pagination, sample-kind and rule filtering, source/target comparison, lineage, issue evidence, and a golden-baseline comparison.
+- Validation and reconciliation builders persist draft rules, severity, failure policy, row-count checks, aggregates, uniqueness/null checks, and tolerances with audit events.
+- The Test Bench gates required mapping completeness, schema/custom validation, reconciliation, deterministic reruns, and golden outputs; expected-output changes require the exact `ACCEPT EXPECTED OUTPUT` action.
+- Deterministic edge-case generation covers missing required fields, minimum violations, unknown enums, and malformed unit/date transformations as review-only fixtures; ADR-0006 records the bounded sample and shared-pipeline decision.
 
 ## Current work
 
-- Build side-by-side preview, lineage, validation/reconciliation builders, quarantine policy, golden/generated test cases, and the Test Bench.
+- Build immutable versions, approval policy, audit viewer, clarification workflow, and drift handling.
 
 ## Remaining milestones
 
-1. Versions, approvals, audit, and drift.
-2. Execution, compiler, export, and CLI.
-3. Hardening and release.
+1. Execution, compiler, export, and CLI.
+2. Hardening and release.
 
 ## Blockers
 
@@ -129,6 +134,17 @@ Milestone 5 evidence (2026-07-10):
 - AES-256-GCM provider-key tests cover round-trip, tamper rejection, and a key domain distinct from retained source files.
 - OpenAI-compatible endpoint tests reject credentialed URLs, non-HTTP schemes, non-local cleartext, and link-local targets; the fetch path rejects redirects.
 - Playwright verified settings, ephemeral-key messaging, Privacy Console, exact raw JSON disclosure control, field removal, stale-send disabling, refreshed fingerprints, and masked samples in light/dark themes. Final browser console contained development info only, with zero errors or warnings.
+- `pnpm audit --prod`: no known vulnerabilities.
+
+Milestone 6 evidence (2026-07-10):
+
+- `pnpm check`: lint, strict typecheck, 48 automated tests, and all 17 production package/application builds passed.
+- Profiler tests verify the 1,000-row hard cap, representative and anomalous row selection, identifier heuristics, and sensitive-value masking before derived sample persistence.
+- The canonical invalid fixture yields exactly 1 accepted and 6 invalid rows, covering missing SKU, negative price, impossible date, duplicate barcode, unknown enum, and malformed weight; quarantine, reject, and fail-job policies are all asserted.
+- Exact reconciliation verifies input equals accepted plus invalid and the accepted price aggregate equals 10,000 minor units with absolute zero tolerance.
+- Test Bench tests cover required mapping completeness, schema/custom validation, reconciliation, deterministic reruns, explicit golden acceptance, and review-only deterministic edge suggestions.
+- API integration covers quality configuration, bounded preview, row lineage/issues, fixture generation, and phrase-gated expected-output acceptance.
+- Playwright inspected preview and Test Bench at 1440×1000 in light and dark themes, including paging/filter controls, masked email/phone/address tokens, partial targets, rule distribution, and reconciliation. Final console inspection returned zero errors and warnings.
 - `pnpm audit --prod`: no known vulnerabilities.
 
 ## Requirement coverage

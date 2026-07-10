@@ -525,6 +525,9 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                     Configure AI provider
                   </a>
                 )}
+                <a className="button secondary" href={`/adapters/${adapterId}/quality`}>
+                  Preview & validate →
+                </a>
               </div>
             </header>
             <section className="coverage-rail" aria-label="Mapping coverage">

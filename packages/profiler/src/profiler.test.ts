@@ -23,6 +23,9 @@ describe('source profiler', () => {
     expect(profile.fields.find((field) => field.name === 'email')).toMatchObject({ sensitiveKinds: ['email'], neverShareable: true, maskedSamples: ['<EMAIL>', '<EMAIL>', '<EMAIL>', '<EMAIL>', '<EMAIL>'] });
     expect(profile.fields.find((field) => field.name === 'api_key')).toMatchObject({ candidateSecret: true, neverShareable: true });
     expect(profile.outlierRows).toContain(24);
+    expect(profile.previewRows[0]?.values.email).toBe('<EMAIL>');
+    expect(String(profile.previewRows[0]?.values.api_key)).not.toContain('correct-horse');
+    expect(profile.previewRows.length).toBeLessThanOrEqual(1_000);
     expect(profile.fingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
   });
 

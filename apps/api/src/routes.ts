@@ -3,7 +3,8 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
-import { mappingSchema } from '@morphism/contract';
+import { contractSchema, mappingSchema } from '@morphism/contract';
+import type { Contract } from '@morphism/contract';
 import {
   attachTargetSchema,
   clearAIProviderEncryptedSecret,
@@ -25,6 +26,7 @@ import {
   listProjects,
   saveAIProviderConfig,
   saveMappingDraft,
+  saveQualityConfig,
   type AIProviderConfigRecord,
   updateProject,
   updateSourceField,
@@ -32,6 +34,16 @@ import {
 } from '@morphism/database';
 import { suggestMappings, type MatchSourceField, type MappingMemory } from '@morphism/matcher';
 import { SOURCE_LIMITS } from '@morphism/parsers';
+import {
+  acceptFixtureExpected,
+  analysePreview,
+  runTestBench,
+  suggestEdgeCaseFixtures,
+  targetValidationRules,
+  type QualityConfig,
+  type QualityFixture,
+  type SampledRow,
+} from '@morphism/pipeline';
 import {
   assertSafeCustomEndpoint,
   combineAIWithDeterministic,
@@ -136,6 +148,81 @@ function publicProvider(record: AIProviderConfigRecord) {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+}
+
+function qualityConfigFromDraft(draftValue: unknown): QualityConfig {
+  const draft = (draftValue ?? {}) as Record<string, unknown>;
+  const quality = (draft.quality ?? {}) as Record<string, unknown>;
+  return {
+    failurePolicy:
+      quality.failurePolicy === 'reject' || quality.failurePolicy === 'fail_job'
+        ? quality.failurePolicy
+        : 'quarantine',
+    validations: Array.isArray(draft.validations)
+      ? (draft.validations as QualityConfig['validations'])
+      : [],
+    reconciliation: Array.isArray(draft.reconciliation)
+      ? (draft.reconciliation as QualityConfig['reconciliation'])
+      : [],
+    fixtures: Array.isArray(quality.fixtures)
+      ? (quality.fixtures as QualityConfig['fixtures'])
+      : [],
+  };
+}
+
+function contractForWorkspace(workspace: NonNullable<ReturnType<typeof getAdapter>>): Contract {
+  const draft = workspace.draft as Partial<Contract> & { mappings?: Contract['mappings'] };
+  const profile = workspace.sources.find((item) => item.status === 'ready' && item.profile)
+    ?.profile as
+    | { fingerprint?: string; fields?: Array<{ name: string; inferredType: string }> }
+    | undefined;
+  const target = workspace.target as { checksum?: string; schema_json?: string } | null;
+  const targetFields = target?.schema_json
+    ? importJsonSchema(JSON.parse(target.schema_json)).fields
+    : [];
+  const value: Contract = {
+    spec: 'morphism.contract.v1',
+    metadata: {
+      name: draft.metadata?.name ?? workspace.adapter.name,
+      version: draft.metadata?.version ?? '0.1.0',
+      status: draft.metadata?.status ?? 'draft',
+      ...(draft.metadata?.description ? { description: draft.metadata.description } : {}),
+    },
+    source: {
+      format: (workspace.sources[0]?.format ?? 'json') as Contract['source']['format'],
+      fingerprint: profile?.fingerprint ?? 'sha256:unprofiled',
+      fields: Object.fromEntries(
+        (profile?.fields ?? []).map((field) => [field.name, { type: field.inferredType }]),
+      ),
+    },
+    target: {
+      fingerprint: target?.checksum ?? 'sha256:undefined-target',
+      required_fields: targetFields
+        .filter((field) => field.type !== 'object' && field.required)
+        .map((field) => field.path),
+    },
+    mappings: draft.mappings ?? [],
+    validations: draft.validations ?? [],
+    reconciliation: draft.reconciliation ?? [],
+    tests: draft.tests ?? {
+      fixtures: [],
+      requirements: {
+        deterministic_rerun: true,
+        mapping_completeness: true,
+        target_schema: true,
+      },
+    },
+    approvals: draft.approvals ?? { policy: 'self', records: [] },
+    compatibility: draft.compatibility ?? {},
+    provenance: draft.provenance ?? {
+      generated_by: 'morphism',
+      application_version: '0.1.0',
+    },
+  };
+  const parsed = contractSchema.safeParse(value);
+  if (!parsed.success)
+    throw fail(409, `Draft quality configuration is invalid: ${parsed.error.issues[0]?.message}.`);
+  return value;
 }
 
 export type RouteDependencies = {
@@ -749,6 +836,124 @@ export async function registerRoutes(
       throw fail(502, 'Provider request failed. No fallback was attempted.');
     }
   });
+  app.get('/api/v1/adapters/:adapterId/quality', async (request) => {
+    const adapterId = (request.params as { adapterId: string }).adapterId;
+    const workspace = getAdapter(adapterId);
+    if (!workspace) throw fail(404, 'Adapter not found.');
+    const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
+    const target = workspace.target as { schema_json?: string } | null;
+    if (!source?.profile || !target?.schema_json)
+      throw fail(409, 'Quality analysis requires a profiled source and target schema.');
+    const profile = source.profile as { previewRows?: SampledRow[] };
+    if (!profile.previewRows?.length)
+      throw fail(409, 'This profile predates safe preview samples. Re-profile the source.');
+    const targetFields = importJsonSchema(JSON.parse(target.schema_json)).fields;
+    const contract = contractForWorkspace(workspace);
+    const config = qualityConfigFromDraft(workspace.draft);
+    return {
+      config,
+      recommendedValidations: targetValidationRules(targetFields),
+      analysis: analysePreview(contract, profile.previewRows, targetFields, config),
+      tests: runTestBench(contract, targetFields, config, profile.previewRows),
+      targetFields,
+      previewLimit: 1_000,
+      defaultPageSize: 100,
+    };
+  });
+  app.patch(
+    '/api/v1/adapters/:adapterId/quality',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['failurePolicy', 'validations', 'reconciliation', 'fixtures'],
+          properties: {
+            failurePolicy: { enum: ['quarantine', 'reject', 'fail_job'] },
+            validations: { type: 'array', maxItems: 500, items: { type: 'object' } },
+            reconciliation: { type: 'array', maxItems: 200, items: { type: 'object' } },
+            fixtures: { type: 'array', maxItems: 200, items: { type: 'object' } },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const adapterId = (request.params as { adapterId: string }).adapterId;
+      const workspace = getAdapter(adapterId);
+      if (!workspace) throw fail(404, 'Adapter not found.');
+      const input = request.body as QualityConfig;
+      for (const fixture of input.fixtures) {
+        if (
+          typeof fixture.id !== 'string' ||
+          !fixture.id ||
+          typeof fixture.name !== 'string' ||
+          !Array.isArray(fixture.input) ||
+          fixture.input.length > 100 ||
+          (fixture.expected !== undefined && !Array.isArray(fixture.expected))
+        )
+          throw fail(400, 'Fixtures require an ID, name, and at most 100 input rows.');
+      }
+      const current = contractForWorkspace(workspace);
+      const candidate = contractSchema.safeParse({
+        ...current,
+        validations: input.validations,
+        reconciliation: input.reconciliation,
+      });
+      if (!candidate.success)
+        throw fail(400, `Invalid quality rule: ${candidate.error.issues[0]?.message}.`);
+      const saved = saveQualityConfig(adapterId, input);
+      if (!saved) throw fail(404, 'Adapter not found.');
+      return { config: input, savedAt: new Date().toISOString() };
+    },
+  );
+  app.post('/api/v1/adapters/:adapterId/quality/fixtures/generate', async (request) => {
+    const adapterId = (request.params as { adapterId: string }).adapterId;
+    const workspace = getAdapter(adapterId);
+    if (!workspace) throw fail(404, 'Adapter not found.');
+    const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
+    const target = workspace.target as { schema_json?: string } | null;
+    const profile = source?.profile as { previewRows?: SampledRow[] } | undefined;
+    if (!profile?.previewRows?.[0] || !target?.schema_json)
+      throw fail(409, 'Edge-case generation requires safe preview samples and a target.');
+    return {
+      suggestions: suggestEdgeCaseFixtures(
+        contractForWorkspace(workspace),
+        importJsonSchema(JSON.parse(target.schema_json)).fields,
+        profile.previewRows[0].values,
+      ),
+    };
+  });
+  app.post(
+    '/api/v1/adapters/:adapterId/quality/fixtures/:fixtureId/accept-expected',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['confirmation'],
+          properties: { confirmation: { const: 'ACCEPT EXPECTED OUTPUT' } },
+        },
+      },
+    },
+    async (request) => {
+      const params = request.params as { adapterId: string; fixtureId: string };
+      const workspace = getAdapter(params.adapterId);
+      if (!workspace) throw fail(404, 'Adapter not found.');
+      const config = qualityConfigFromDraft(workspace.draft);
+      const fixture = config.fixtures.find((item) => item.id === params.fixtureId);
+      if (!fixture) throw fail(404, 'Fixture not found.');
+      let accepted: QualityFixture;
+      try {
+        accepted = acceptFixtureExpected(contractForWorkspace(workspace), fixture);
+      } catch (error) {
+        throw fail(409, error instanceof Error ? error.message : 'Fixture execution failed.');
+      }
+      const next = {
+        ...config,
+        fixtures: config.fixtures.map((item) => (item.id === accepted.id ? accepted : item)),
+      };
+      saveQualityConfig(params.adapterId, next);
+      return { fixture: accepted, savedAt: new Date().toISOString() };
+    },
+  );
   app.patch(
     '/api/v1/adapters/:adapterId/mappings',
     {

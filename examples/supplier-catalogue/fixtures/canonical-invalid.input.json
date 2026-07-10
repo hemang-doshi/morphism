@@ -1,0 +1,65 @@
+[
+  {
+    "item_code": "SKU-OK",
+    "mrp": "₹100.00",
+    "available_on": "10/07/2026",
+    "barcode": "8901000000001",
+    "stock_status": "IN_STOCK",
+    "weight": "1.5",
+    "weight_unit": "kg"
+  },
+  {
+    "item_code": "",
+    "mrp": "₹100.00",
+    "available_on": "10/07/2026",
+    "barcode": "8901000000002",
+    "stock_status": "IN_STOCK",
+    "weight": "1.5",
+    "weight_unit": "kg"
+  },
+  {
+    "item_code": "SKU-NEG",
+    "mrp": "-₹100.00",
+    "available_on": "10/07/2026",
+    "barcode": "8901000000003",
+    "stock_status": "IN_STOCK",
+    "weight": "1.5",
+    "weight_unit": "kg"
+  },
+  {
+    "item_code": "SKU-DATE",
+    "mrp": "₹100.00",
+    "available_on": "31/02/2026",
+    "barcode": "8901000000004",
+    "stock_status": "IN_STOCK",
+    "weight": "1.5",
+    "weight_unit": "kg"
+  },
+  {
+    "item_code": "SKU-DUP",
+    "mrp": "₹100.00",
+    "available_on": "10/07/2026",
+    "barcode": "8901000000001",
+    "stock_status": "IN_STOCK",
+    "weight": "1.5",
+    "weight_unit": "kg"
+  },
+  {
+    "item_code": "SKU-ENUM",
+    "mrp": "₹100.00",
+    "available_on": "10/07/2026",
+    "barcode": "8901000000006",
+    "stock_status": "UNKNOWN",
+    "weight": "1.5",
+    "weight_unit": "kg"
+  },
+  {
+    "item_code": "SKU-WEIGHT",
+    "mrp": "₹100.00",
+    "available_on": "10/07/2026",
+    "barcode": "8901000000007",
+    "stock_status": "IN_STOCK",
+    "weight": "not-a-weight",
+    "weight_unit": "kg"
+  }
+]

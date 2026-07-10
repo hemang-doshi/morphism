@@ -146,6 +146,10 @@ describe('local API foundation', () => {
           representativeRows: [0, 1],
           failingRows: [],
           outlierRows: [],
+          previewRows: [
+            { index: 0, kinds: ['representative'], values: { sku: 'A', active: true } },
+            { index: 1, kinds: ['representative'], values: { sku: 'A', active: false } },
+          ],
           fingerprint: 'sha256:test',
         }),
         source.id,
@@ -203,6 +207,74 @@ describe('local API foundation', () => {
       target: { name: 'Marketplace' },
       draft: { mappings: [expect.objectContaining({ target: 'product.sku', status: 'approved' })] },
     });
+    const qualitySaved = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/adapters/${adapter.id}/quality`,
+      payload: {
+        failurePolicy: 'quarantine',
+        validations: [
+          {
+            id: 'sku_unique',
+            target: 'product.sku',
+            rule: { op: 'unique' },
+            severity: 'error',
+          },
+        ],
+        reconciliation: [
+          {
+            id: 'rows_balance',
+            op: 'row_count',
+            expectation: 'input_equals_accepted_plus_rejected',
+            severity: 'error',
+          },
+        ],
+        fixtures: [
+          {
+            id: 'fixture_one',
+            name: 'Single SKU',
+            input: [{ sku: 'A', active: true }],
+            origin: 'manual',
+            accepted: false,
+          },
+        ],
+      },
+    });
+    expect(qualitySaved.statusCode).toBe(200);
+    const quality = await app.inject({
+      method: 'GET',
+      url: `/api/v1/adapters/${adapter.id}/quality`,
+    });
+    expect(quality.statusCode).toBe(200);
+    expect(quality.json()).toMatchObject({
+      config: { failurePolicy: 'quarantine' },
+      analysis: {
+        counts: { input: 2, rejected: 2 },
+        reconciliation: [expect.objectContaining({ id: 'rows_balance', passed: true })],
+      },
+      tests: expect.arrayContaining([
+        expect.objectContaining({ id: 'mapping_completeness', status: 'failed' }),
+        expect.objectContaining({ id: 'fixture_one_golden', status: 'needs_expected' }),
+      ]),
+    });
+    const acceptedFixture = await app.inject({
+      method: 'POST',
+      url: `/api/v1/adapters/${adapter.id}/quality/fixtures/fixture_one/accept-expected`,
+      payload: { confirmation: 'ACCEPT EXPECTED OUTPUT' },
+    });
+    expect(acceptedFixture.statusCode).toBe(200);
+    expect(acceptedFixture.json()).toMatchObject({
+      fixture: { id: 'fixture_one', accepted: true, expected: [{ product: { sku: 'A' } }] },
+    });
+    const generatedEdges = await app.inject({
+      method: 'POST',
+      url: `/api/v1/adapters/${adapter.id}/quality/fixtures/generate`,
+    });
+    expect(generatedEdges.statusCode).toBe(200);
+    expect(generatedEdges.json().suggestions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'product.sku missing', accepted: false }),
+      ]),
+    );
     const unsafeDelete = await app.inject({
       method: 'DELETE',
       url: `/api/v1/projects/${project.id}`,

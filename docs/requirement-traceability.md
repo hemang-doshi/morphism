@@ -9,10 +9,10 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | Target schema | FR-TGT-001…007 | 3 | `packages/schema`, versioned repository, synchronized setup UI | Schema/API tests and browser round-trip | Verified except breaking impact analysis (M7) |
 | Mapping suggestions | FR-MAP-001…010 | 4–5 | Deterministic matcher, Mapping Studio, scoped memory, validated BYOK proposals | Matcher/provider/API/repository tests and browser journey | Verified |
 | Transformations | FR-TRN-001…010 | 1, 4 | Typed runtime plus Studio recipes/raw AST editor | Runtime tests and browser multi-source edit | Verified |
-| Preview | FR-PRV-001…006 | 6 | — | — | Planned |
-| Validation | FR-VAL-001…005 | 1, 6 | — | — | Planned |
-| Reconciliation | FR-REC-001…003 | 1, 6 | — | — | Planned |
-| Test generation | FR-TST-001…006 | 6 | — | — | Planned |
+| Preview | FR-PRV-001…006 | 6 | Bounded derived samples and shared quality workbench | Profiler/pipeline/API tests and browser journey | Verified |
+| Validation | FR-VAL-001…005 | 1, 6 | Shared validation runtime, builder, masking, failure policies | Validation/pipeline/API tests and browser journey | Verified |
+| Reconciliation | FR-REC-001…003 | 1, 6–7 | Exact checks and builder | Pipeline tests and browser journey | Checks verified; exception ownership due M7 |
+| Test generation | FR-TST-001…006 | 6–7 | Test Bench, explicit golden acceptance, edge suggestions | Pipeline/API tests and browser journey | Verified except publication gate (M7) |
 | Execution | FR-EXE-001…010 | 8 | — | — | Planned |
 | Versioning and drift | FR-VER-001…011 | 7 | — | — | Planned |
 | Roles and approvals | FR-RBAC-001…009 | 7 | — | — | Planned |
@@ -123,3 +123,21 @@ Every functional requirement and acceptance criterion will have at least one Giv
 | AC-006 AI privacy preview | Exact outbound context is tokenized and excludes blocked fields | API acceptance and browser raw-view flow | Verified |
 | AC-007 AI structured suggestions | Mocked response is validated and displayed with evidence/combined confidence | Provider/API tests; AI Elements response rendering | Verified |
 | AC-008 no automatic semantic approval | Ambiguous price proposal remains `needs_clarification`; draft is unchanged until explicit add | API acceptance test | Verified |
+
+## Preview and quality evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-PRV-001…003 | `@morphism/pipeline` partial target execution and `quality/page.tsx` source/target/lineage workbench | Pipeline/API tests; browser preview journey | Verified |
+| FR-PRV-004 | Profile-derived first-100 plus failing, outlier, rare, missing-ID, and duplicate-ID samples, hard-capped at 1,000 | Profiler tests and canonical 101-row browser sample | Verified |
+| FR-PRV-005, 006 | Golden comparison plus issue/sample-kind/mapping-rule filters and bounded paging | API integration and browser inspection | Verified |
+| FR-VAL-001…005 | Target-schema/custom rule builder, severity, exact decimal checks, three failure policies, masked issue values | Validation/pipeline tests and browser builder | Verified |
+| FR-REC-001 | Row count, sum, null/unique count, extrema, and identifier hash with exact/absolute/percentage tolerance | Reconciliation and pipeline tests; browser builder | Verified |
+| FR-REC-002, 003 | Reconciliation results are blocking/informational; exception approval/version ownership | Core result verified; exception workflow due M7 | Partial |
+| FR-TST-001…004 | Fixture Test Bench for completeness, transform, schema/custom validation, reconciliation, deterministic rerun, golden diff, and generated edge suggestions | Pipeline/API tests and browser Test Bench | Verified |
+| FR-TST-005 | Phrase-gated expected-output acceptance with no implicit mutation | API rejection/acceptance assertions | Verified |
+| FR-TST-006 | Blocking result model | Test Bench test; publication enforcement due M7 | Partial |
+| AC-010 preview | Canonical bounded masked samples, partial targets, field lineage, and per-row errors | Browser light/dark journey | Verified |
+| AC-011, 012 validation/quarantine | Canonical invalid fixture covers missing SKU, negative price, impossible date, duplicate barcode, unknown enum, malformed weight; 1 accepted and 6 invalid | Pipeline automated test under quarantine/reject/fail-job | Verified |
+| AC-013 reconciliation | Input balance and accepted price sum of 10,000 with absolute zero tolerance | Pipeline automated test | Verified |
+| AC-014 Test Bench | Completeness, transform, schema/custom validation, reconciliation, rerun, and golden guard | Pipeline/API tests and browser journey | Verified |
