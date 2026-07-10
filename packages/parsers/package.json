@@ -1,0 +1,24 @@
+{
+  "name": "@morphism/parsers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run src",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@morphism/contract": "workspace:*",
+    "@morphism/security": "workspace:*",
+    "exceljs": "latest",
+    "yauzl": "latest"
+  },
+  "devDependencies": {
+    "@types/yauzl": "latest",
+    "fast-check": "latest"
+  }
+}

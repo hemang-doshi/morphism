@@ -20,10 +20,10 @@ describe('CLI deterministic core', () => {
     expect(first.reconciliation.every((result) => result.passed)).toBe(true);
   });
 
-  it('has deterministic JSON output and exit codes', () => {
+  it('has deterministic JSON output and exit codes', async () => {
     const stdout = new BufferWriter(); const stderr = new BufferWriter();
-    expect(executeCli(['doctor', '--json'], stdout, stderr)).toBe(0);
+    expect(await executeCli(['doctor', '--json'], stdout, stderr)).toBe(0);
     expect(JSON.parse(stdout.value)).toMatchObject({ status: 'ok', ai: 'disabled unless explicitly requested' });
-    expect(executeCli(['unknown'], stdout, stderr)).toBe(2);
+    expect(await executeCli(['unknown'], stdout, stderr)).toBe(2);
   });
 });

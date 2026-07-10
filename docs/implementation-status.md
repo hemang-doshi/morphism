@@ -4,7 +4,7 @@ Last updated: 2026-07-10
 
 ## Current position
 
-Milestones 0 and 1 are complete. Milestone 2 — Parsing and profiling is next.
+Milestones 0–2 are complete. Milestone 3 — Projects, source, and target UI is next.
 
 ## Completed
 
@@ -24,20 +24,26 @@ Milestones 0 and 1 are complete. Milestone 2 — Parsing and profiling is next.
 - CLI skeleton implements init, contract validation/schema, JSON execution, contract tests, doctor, JSON output, and deterministic exit codes.
 - Hand-authored canonical contract and golden JSON fixtures execute end to end through the CLI core.
 - Contract, transformation, CLI, and architecture reference documentation added; ADR-0002 accepted.
+- Bounded CSV, TSV, XLSX, JSON, and NDJSON parsers implemented with extension/MIME/magic validation and typed errors.
+- CSV/TSV delimiter and UTF detection, header/preamble detection, malformed-row reporting, duplicate/blank header rejection, quoted-newline parsing, and arbitrary-chunk streaming implemented.
+- XLSX lazy archive inspection, macro/expansion rejection, hidden-sheet inventory, selected-sheet streaming, and cached formula-value reads implemented.
+- Source profiler implements types, null/unique statistics, min/max/median, common values, patterns, enum/identifier candidates, locale/timezone hints, semantic failures, outliers, PII/secret classifications, masked samples, and reviewed overrides.
+- Filename normalization, spreadsheet-formula neutralization, secret/PII scanning, and authenticated AES-256-GCM retained-byte encryption implemented.
+- CLI `profile` command and deterministic canonical XLSX fixture generator implemented.
+- ADR-0003 and source security/privacy documentation added.
 
 ## Current work
 
-- Begin safe CSV, TSV, XLSX, JSON, and NDJSON parsing; streaming profiler; sampling; privacy classification; secret detection; and malicious fixtures.
+- Begin local project/adapter persistence, source upload/profile jobs and screens, target JSON Schema import/sample inference/visual builder, retention controls, and canonical sample seeding.
 
 ## Remaining milestones
 
-1. Projects, source, and target UI.
-2. Mapping Studio and deterministic suggestions.
-3. BYOK AI control plane.
-4. Preview, validation, reconciliation, and tests.
-5. Versions, approvals, audit, and drift.
-6. Execution, compiler, export, and CLI.
-7. Hardening and release.
+1. Mapping Studio and deterministic suggestions.
+2. BYOK AI control plane.
+3. Preview, validation, reconciliation, and tests.
+4. Versions, approvals, audit, and drift.
+5. Execution, compiler, export, and CLI.
+6. Hardening and release.
 
 ## Blockers
 
@@ -69,6 +75,18 @@ Milestone 1 evidence (2026-07-10):
 - CLI executed `examples/supplier-catalogue/contract.yaml` against `core.input.json`; 2 accepted, 0 rejected, 0 validation issues, reconciliation passed, and output semantically matched `core.expected.json`.
 - Deterministic rerun returned structurally equal execution results.
 - `pnpm audit --prod`: no known vulnerabilities after a workspace override to patched PostCSS; Next.js production build re-verified with the override.
+
+Milestone 2 evidence (2026-07-10):
+
+- `pnpm lint`: root scripts plus 13/13 package tasks passed.
+- `pnpm typecheck`: 13/13 package tasks plus benchmark/sample scripts passed under strict TypeScript.
+- `pnpm test`: 26 tests passed, including 100 generated CSV fuzz runs, arbitrary one-character stream chunks, XLSX hidden-sheet/cached-formula behavior, deep JSON, malformed input, masking, formula injection, traversal names, and AES-GCM tamper detection.
+- `pnpm build`: 13/13 package/application builds passed.
+- 100,000-row × 50-column CSV (24,943,250 bytes): final parse-plus-profile gate completed in 8,841 ms at 559 MB heap with the 10-second threshold enforced.
+- Canonical 20,000-row × 38-column XLSX (4,195,083 bytes): final streaming parse-plus-profile gate completed in 2,061 ms at 313 MB heap, exposed one hidden sheet, identified five sensitive fields, and reported two semantic failing rows plus one outlier row.
+- The original ExcelJS in-memory path measured ~239,661 ms and was rejected; ADR-0003 records the evidence-driven streaming replacement.
+- `pnpm morphism profile ... --json` returned a complete profile through the public CLI path.
+- `pnpm audit --prod`: no known vulnerabilities after patched PostCSS and UUID workspace overrides; parser and XLSX tests passed with overrides.
 
 ## Requirement coverage
 

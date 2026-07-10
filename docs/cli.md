@@ -4,6 +4,7 @@ Milestone 1 commands share the same contract and deterministic packages as the A
 
 ```bash
 pnpm morphism doctor --json
+pnpm morphism profile path/to/source.csv --json
 pnpm morphism validate-contract examples/supplier-catalogue/contract.yaml
 pnpm morphism run examples/supplier-catalogue/fixtures/core.input.json --contract examples/supplier-catalogue/contract.yaml --out .morphism/exports/core.output.json
 pnpm morphism test examples/supplier-catalogue/contract.yaml

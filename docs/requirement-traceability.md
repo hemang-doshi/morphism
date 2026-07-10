@@ -59,4 +59,25 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The
 | AC-014 tests core | Round-trip, mapping definition, rerun, golden fixture, validation, reconciliation | 15 tests and CLI `test` | Core verified; generated test bench due M6 |
 | AC-025 manual deterministic core | No provider dependency in contract/transform/validation/reconciliation/CLI | CLI run with AI disabled | Core verified; complete UI workflow due later milestones |
 
+## Parsing and profiling evidence
+
+| Requirement | Implementation | Verification | Status |
+|---|---|---|---|
+| FR-SRC-001 five source formats | `packages/parsers/src/index.ts` | CSV/JSON/XLSX tests; TSV/NDJSON share bounded text paths | Verified |
+| FR-SRC-002 delimiter/encoding/header/malformed/duplicate/blank detection | Delimited finite-state parser and decoder | Parser tests plus 100-run fast-check property | Verified |
+| FR-SRC-003 XLSX sheet/formula/macro behavior | yauzl metadata preflight + ExcelJS streaming reader | Hidden sheet, required selection, cached formula, XLSM/macro tests | Verified |
+| FR-SRC-004 one logical dataset | `ParsedDataset` and one selected worksheet | Multi-sheet selection test | Verified |
+| FR-SRC-005 ZIP rejection | Extension, MIME, and magic preflight | Archive fixture | Verified |
+| FR-SRC-006 no default raw persistence | Parser/profiler accept memory/stream inputs and perform no writes | Code inspection; CLI profile path | Verified |
+| FR-SRC-007 encrypted opt-in retention | `encryptRetainedBytes`, `decryptRetainedBytes`, master-key parser | AES-256-GCM round-trip and tamper test | Core verified; retention UI/storage due M3 |
+| FR-SRC-008 full profile | `packages/profiler/src/index.ts` | Profiler unit test and both scale benchmarks | Verified |
+| FR-SRC-009 reviewed overrides | `ProfileOverrides` | Type/classification/description override test | Core verified; UI due M3 |
+| FR-SRC-010 never share externally | Profile override plus automatic secret restriction | Profiler/secret tests | Core verified; AI enforcement due M5 |
+| FR-SRC-011 representative/failing/outlier rows | `DatasetProfile` sampled row indexes | Profiler test and canonical benchmark | Verified |
+| FR-SRC-012 source limits | `SOURCE_LIMITS`, preflight and streaming checks | Oversize/depth/field/cell/row code paths; scale benchmarks | Verified |
+| AC-002 local XLSX parsing core | Canonical generator and XLSX parser require no account/network | Canonical benchmark | Core verified; project upload UI due M3 |
+| AC-003 canonical profiling | Parser/profiler/security packages | Final gate: 20k×38 XLSX 2.061s; 100k×50 CSV 8.841s | Verified on local benchmark machine |
+| AC-024 raw-file privacy core | No parser/profiler network dependency or persistence; secrets restricted | Code inspection and secret tests | Core verified; traffic inspection due M5/M9 |
+| AC-025 offline parsing/profile core | CLI and all source packages have no provider dependency | `pnpm morphism profile` smoke | Verified for core |
+
 Every functional requirement and acceptance criterion will have at least one Given/When/Then automated or documented manual test before V1 completion.

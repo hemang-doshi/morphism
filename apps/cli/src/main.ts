@@ -1,4 +1,4 @@
 #!/usr/bin/env node
 import { executeCli } from './index.js';
 
-process.exitCode = executeCli(process.argv.slice(2));
+process.exitCode = await executeCli(process.argv.slice(2));

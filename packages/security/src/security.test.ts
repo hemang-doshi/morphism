@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest';
+
+import { decryptRetainedBytes, detectSensitiveValue, encryptRetainedBytes, maskSensitiveValue, neutralizeSpreadsheetCell, parseMasterKey, safeFileName } from './index.js';
+
+describe('file and value security helpers', () => {
+  it('normalizes traversal filenames without retaining path components', () => {
+    expect(safeFileName('../../etc/passwd.xlsx')).toBe('passwd.xlsx');
+    expect(safeFileName('..\\..\\evil<script>.csv')).not.toContain('<');
+  });
+
+  it('blocks secrets and masks personal data', () => {
+    expect(detectSensitiveValue('password=correct-horse-battery-staple')[0]).toMatchObject({ kind: 'secret', blocksExternalTransmission: true });
+    expect(maskSensitiveValue('person@example.com', 'email').value).toBe('<EMAIL>');
+    expect(maskSensitiveValue('4111 1111 1111 1111', 'card').value).toBe('<PAYMENT_CARD>');
+  });
+
+  it('neutralizes spreadsheet formulas without changing ordinary values', () => {
+    expect(neutralizeSpreadsheetCell('=HYPERLINK("https://evil")')).toBe("'=HYPERLINK(\"https://evil\")");
+    expect(neutralizeSpreadsheetCell('ordinary')).toBe('ordinary');
+  });
+
+  it('encrypts retained bytes with authenticated AES-256-GCM', () => {
+    const key = parseMasterKey('00'.repeat(32)); const encrypted = encryptRetainedBytes(Buffer.from('private source'), key);
+    expect(encrypted.toString()).not.toContain('private source');
+    expect(decryptRetainedBytes(encrypted, key).toString()).toBe('private source');
+    encrypted[encrypted.length - 1] = encrypted.at(-1)! ^ 1;
+    expect(() => decryptRetainedBytes(encrypted, key)).toThrow(/authentication/);
+  });
+});
