@@ -73,6 +73,11 @@ const serialized = (value: JsonValue | undefined) => JSON.stringify(value);
 const isNull = (value: JsonValue | undefined) =>
   value === undefined || value === null || value === '';
 
+function maskProfileValue(value: JsonValue, fieldName: string, redact: boolean): JsonValue {
+  const masked = maskSensitiveValue(value, fieldName).value as JsonValue;
+  return redact && serialized(masked) === serialized(value) ? '<REDACTED>' : masked;
+}
+
 function valueType(value: JsonValue): Exclude<InferredType, 'mixed' | 'null'> {
   if (typeof value === 'boolean') return 'boolean';
   if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'decimal';
@@ -229,16 +234,24 @@ export function profileDataset(
       sensitive.clear();
       overriddenSensitive.forEach((kind) => sensitive.add(kind));
     }
+    const neverShareable = overrides[name]?.neverShareable ?? sensitive.has('secret');
     const commonValues = [...frequencies.values()]
       .sort(
         (left, right) =>
           right.count - left.count ||
           serialized(left.value).localeCompare(serialized(right.value), 'en'),
       )
-      .slice(0, 10);
+      .slice(0, 10)
+      .map((entry) => {
+        if (!neverShareable && sensitive.size === 0) return entry;
+        return {
+          ...entry,
+          value: maskProfileValue(entry.value, name, true),
+        };
+      });
     const maskedSamples = values
       .slice(0, 5)
-      .map((value) => maskSensitiveValue(value, name).value as JsonValue);
+      .map((value) => maskProfileValue(value, name, neverShareable || sensitive.size > 0));
     const profile: FieldProfile = {
       name,
       inferredType,
@@ -261,7 +274,7 @@ export function profileDataset(
       ...(likelyLocale ? { likelyLocale } : {}),
       ...(timezones[0] ? { likelyTimezone: timezones[0] } : {}),
       ...(overrides[name]?.description ? { description: overrides[name].description } : {}),
-      neverShareable: overrides[name]?.neverShareable ?? sensitive.has('secret'),
+      neverShareable,
       maskedSamples,
     };
     if (ordered.length) {
@@ -318,11 +331,17 @@ export function profileDataset(
       index: rowIndex,
       kinds: [...kinds],
       values: Object.fromEntries(
-        dataset.headers.map((name) => [
-          name,
-          (maskSensitiveValue(dataset.rows[rowIndex]?.[name] ?? null, name).value ??
-            null) as JsonValue,
-        ]),
+        dataset.headers.map((name) => {
+          const field = fields.find((candidate) => candidate.name === name);
+          return [
+            name,
+            maskProfileValue(
+              dataset.rows[rowIndex]?.[name] ?? null,
+              name,
+              Boolean(field?.neverShareable || field?.sensitiveKinds.length),
+            ),
+          ];
+        }),
       ),
     }));
   const fingerprint = createHash('sha256')

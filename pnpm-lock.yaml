@@ -90,6 +90,9 @@ importers:
       fastify:
         specifier: latest
         version: 5.10.0
+      jszip:
+        specifier: 3.10.1
+        version: 3.10.1
 
   apps/cli:
     dependencies:
@@ -274,6 +277,10 @@ importers:
       drizzle-orm:
         specifier: latest
         version: 0.45.2(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)
+    devDependencies:
+      '@morphism/contract':
+        specifier: workspace:*
+        version: link:../contract
 
   packages/domain:
     dependencies:

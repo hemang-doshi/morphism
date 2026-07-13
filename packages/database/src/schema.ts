@@ -284,6 +284,96 @@ export const executions = sqliteTable('executions', {
   createdAt: text('created_at').notNull(),
 });
 
+export const integrationMetadata = sqliteTable('integration_metadata', {
+  integrationId: text('integration_id')
+    .primaryKey()
+    .references(() => adapters.id, { onDelete: 'cascade' }),
+  status: text('status', { enum: ['active', 'archived'] }).notNull().default('active'),
+  setupCompleted: integer('setup_completed', { mode: 'boolean' }).notNull().default(false),
+  archivedBy: text('archived_by').references(() => users.id, { onDelete: 'set null' }),
+  archivedAt: text('archived_at'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const integrationCreationDrafts = sqliteTable('integration_creation_drafts', {
+  id: text('id').primaryKey(),
+  integrationId: text('integration_id')
+    .notNull()
+    .unique()
+    .references(() => adapters.id, { onDelete: 'cascade' }),
+  goal: text('goal').notNull().default(''),
+  sourceDescriptorJson: text('source_descriptor_json'),
+  destinationDescriptorJson: text('destination_descriptor_json'),
+  sourceArtifactId: text('source_artifact_id').references(() => sourceArtifacts.id, {
+    onDelete: 'set null',
+  }),
+  targetSchemaId: text('target_schema_id').references(() => targetSchemas.id, {
+    onDelete: 'set null',
+  }),
+  contextRulesJson: text('context_rules_json').notNull().default('[]'),
+  currentStep: text('current_step', {
+    enum: ['intent', 'confirm', 'source', 'destination', 'context', 'build'],
+  })
+    .notNull()
+    .default('intent'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+  completedAt: text('completed_at'),
+});
+
+export const integrationRules = sqliteTable('integration_rules', {
+  id: text('id').primaryKey(),
+  integrationId: text('integration_id')
+    .notNull()
+    .references(() => adapters.id, { onDelete: 'cascade' }),
+  naturalLanguage: text('natural_language').notNull(),
+  structuredJson: text('structured_json'),
+  status: text('status', { enum: ['draft', 'active', 'needs_confirmation', 'archived'] })
+    .notNull()
+    .default('draft'),
+  origin: text('origin', { enum: ['user', 'decision'] }).notNull().default('user'),
+  sourceDecisionId: text('source_decision_id'),
+  revision: integer('revision').notNull().default(1),
+  createdBy: text('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const integrationRuleSnapshots = sqliteTable('integration_rule_snapshots', {
+  id: text('id').primaryKey(),
+  contractVersionId: text('contract_version_id')
+    .notNull()
+    .references(() => contractVersions.id, { onDelete: 'cascade' }),
+  ruleId: text('rule_id').references(() => integrationRules.id, { onDelete: 'set null' }),
+  ruleRevision: integer('rule_revision').notNull(),
+  normalizedJson: text('normalized_json').notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
+export const integrationVerificationRuns = sqliteTable('integration_verification_runs', {
+  id: text('id').primaryKey(),
+  integrationId: text('integration_id')
+    .notNull()
+    .references(() => adapters.id, { onDelete: 'cascade' }),
+  contractVersionId: text('contract_version_id').references(() => contractVersions.id, {
+    onDelete: 'set null',
+  }),
+  contractChecksum: text('contract_checksum').notNull(),
+  kind: text('kind', { enum: ['local', 'live'] }).notNull(),
+  environment: text('environment', { enum: ['development', 'staging', 'production'] }),
+  status: text('status', { enum: ['queued', 'running', 'passed', 'failed', 'cancelled'] }).notNull(),
+  summaryJson: text('summary_json').notNull().default('{}'),
+  createdBy: text('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+  completedAt: text('completed_at'),
+});
+
 export const systemState = sqliteTable('system_state', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),

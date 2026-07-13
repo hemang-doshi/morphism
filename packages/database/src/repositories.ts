@@ -266,7 +266,102 @@ export function deleteProject(projectId: string): boolean {
   }
 }
 
-export function exportProjectBundle(projectId: string): Record<string, unknown> | undefined {
+function sanitizedPortableProfile(profileJson: unknown): string | null {
+  if (profileJson === null || profileJson === undefined) return null;
+  const profile = JSON.parse(String(profileJson)) as Record<string, unknown>;
+  const fields = Array.isArray(profile.fields)
+    ? profile.fields.map((field) => {
+        if (!field || typeof field !== 'object') return field;
+        const safe = { ...(field as Record<string, unknown>) };
+        delete safe.commonValues;
+        delete safe.maskedSamples;
+        delete safe.observed_values;
+        delete safe.observedValues;
+        delete safe.minimum;
+        delete safe.maximum;
+        delete safe.median;
+        return safe;
+      })
+    : profile.fields;
+  const sanitized: Record<string, unknown> = { ...profile, fields, previewRows: [] };
+  delete sanitized.fingerprint;
+  return json({ ...sanitized, fingerprint: contractChecksum(sanitized) });
+}
+
+function portableContract(
+  contractJson: unknown,
+  includeProfileValues: boolean,
+  fingerprints: { source?: string; target?: string } = {},
+): string {
+  const contract = JSON.parse(String(contractJson)) as Record<string, unknown>;
+  const safe = structuredClone(contract);
+  const tests = safe.tests;
+  if (tests && typeof tests === 'object') {
+    const fixtures = (tests as Record<string, unknown>).fixtures;
+    if (Array.isArray(fixtures)) (tests as Record<string, unknown>).fixtures = [];
+  }
+  if (!includeProfileValues) {
+    const source = safe.source;
+    if (source && typeof source === 'object') {
+      const fields = (source as Record<string, unknown>).fields;
+      if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+        (source as Record<string, unknown>).fields = Object.fromEntries(
+          Object.entries(fields as Record<string, unknown>).map(([name, field]) => {
+            if (!field || typeof field !== 'object' || Array.isArray(field)) return [name, field];
+            const safeField = { ...(field as Record<string, unknown>) };
+            delete safeField.observed_values;
+            delete safeField.observedValues;
+            return [name, safeField];
+          }),
+        );
+      }
+      if (fingerprints.source)
+        (source as Record<string, unknown>).fingerprint = fingerprints.source;
+    }
+    const target = safe.target;
+    if (target && typeof target === 'object' && fingerprints.target)
+      (target as Record<string, unknown>).fingerprint = fingerprints.target;
+    const quality = safe.quality;
+    if (quality && typeof quality === 'object') {
+      const fixtures = (quality as Record<string, unknown>).fixtures;
+      if (Array.isArray(fixtures)) (quality as Record<string, unknown>).fixtures = [];
+    }
+    const drift = safe.drift;
+    if (drift && typeof drift === 'object') {
+      const findings = (drift as Record<string, unknown>).findings;
+      if (Array.isArray(findings))
+        (drift as Record<string, unknown>).findings = findings.map((finding) => {
+          if (!finding || typeof finding !== 'object') return finding;
+          const value = { ...(finding as Record<string, unknown>) };
+          if (value.kind === 'enum_added' || value.kind === 'null_rate_shift') {
+            delete value.before;
+            delete value.after;
+            value.summary =
+              value.kind === 'null_rate_shift'
+                ? 'The null-rate distribution changed.'
+                : 'The observed value set changed.';
+          }
+          return value;
+        });
+    }
+  }
+  return json(safe);
+}
+
+function sanitizedPortableJsonSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizedPortableJsonSchema);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => key !== 'examples' && key !== 'default')
+      .map(([key, child]) => [key, sanitizedPortableJsonSchema(child)]),
+  );
+}
+
+export function exportProjectBundle(
+  projectId: string,
+  options: { includeProfileValues?: boolean } = {},
+): Record<string, unknown> | undefined {
   const { sqlite } = openDatabase();
   try {
     const project = sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as
@@ -276,7 +371,7 @@ export function exportProjectBundle(projectId: string): Record<string, unknown> 
       .prepare('SELECT * FROM adapters WHERE project_id=? ORDER BY created_at')
       .all(projectId) as Record<string, unknown>[];
     const adapterIds = adapters.map((item) => String(item.id));
-    const contracts = adapterIds.flatMap(
+    const contractRows = adapterIds.flatMap(
       (adapterId) =>
         sqlite
           .prepare('SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY created_at')
@@ -284,20 +379,30 @@ export function exportProjectBundle(projectId: string): Record<string, unknown> 
     );
     const targetIds = [
       ...new Set(
-        contracts
+        contractRows
           .map((item) => item.target_schema_id)
           .filter(Boolean)
           .map(String),
       ),
     ];
-    const targets = targetIds.map(
+    const targetRows = targetIds.map(
       (targetId) =>
         sqlite.prepare('SELECT * FROM target_schemas WHERE id=?').get(targetId) as Record<
           string,
           unknown
         >,
     );
-    const sources = adapterIds.flatMap(
+    const targets: Record<string, unknown>[] = options.includeProfileValues
+      ? targetRows
+      : targetRows.map((target) => {
+          const schema = sanitizedPortableJsonSchema(JSON.parse(String(target.schema_json)));
+          return {
+            ...target,
+            schema_json: json(schema),
+            checksum: contractChecksum(schema),
+          };
+        });
+    const sourceRows = adapterIds.flatMap(
       (adapterId) =>
         sqlite
           .prepare(
@@ -305,6 +410,45 @@ export function exportProjectBundle(projectId: string): Record<string, unknown> 
           )
           .all(adapterId) as Record<string, unknown>[],
     );
+    const sources: Record<string, unknown>[] = options.includeProfileValues
+      ? sourceRows
+      : sourceRows.map((source) => ({
+          ...source,
+          profile_json: sanitizedPortableProfile(source.profile_json),
+        }));
+    const sourceFingerprints = new Map(
+      sources.flatMap((source) => {
+        if (!source.profile_json) return [];
+        const profile = JSON.parse(String(source.profile_json)) as Record<string, unknown>;
+        return typeof profile.fingerprint === 'string'
+          ? [[String(source.id), profile.fingerprint] as const]
+          : [];
+      }),
+    );
+    const targetFingerprints = new Map(
+      targets.map((target) => [String(target.id), String(target.checksum)] as const),
+    );
+    const contracts: Record<string, unknown>[] = contractRows.map((contract) => {
+      const fingerprints: { source?: string; target?: string } = {};
+      if (contract.source_artifact_id) {
+        const source = sourceFingerprints.get(String(contract.source_artifact_id));
+        if (source) fingerprints.source = source;
+      }
+      if (contract.target_schema_id) {
+        const target = targetFingerprints.get(String(contract.target_schema_id));
+        if (target) fingerprints.target = target;
+      }
+      const contractJson = portableContract(
+        contract.contract_json,
+        options.includeProfileValues === true,
+        fingerprints,
+      );
+      return {
+        ...contract,
+        contract_json: contractJson,
+        checksum: contractChecksum(JSON.parse(contractJson)),
+      };
+    });
     const bundle = {
       format: 'morphism.project.bundle.v1',
       exportedAt: now(),
@@ -313,7 +457,12 @@ export function exportProjectBundle(projectId: string): Record<string, unknown> 
       contracts,
       targets,
       sources,
-      privacy: { rawFilesIncluded: false, providerKeysIncluded: false, aiHistoryIncluded: false },
+      privacy: {
+        rawFilesIncluded: false,
+        profileValuesIncluded: options.includeProfileValues === true,
+        providerKeysIncluded: false,
+        aiHistoryIncluded: false,
+      },
     };
     appendAuditWith(sqlite, 'project.exported', 'project', projectId, {
       bundleFingerprint: contractChecksum(bundle),
@@ -557,6 +706,7 @@ export function createSupportBundle(actorId = 'usr_local'): Record<string, unkno
 export function createAdapter(
   projectId: string,
   input: { name: string; description?: string },
+  actorId = 'usr_local',
 ): AdapterRecord | undefined {
   const { sqlite } = openDatabase();
   const adapterId = id('adp');
@@ -580,7 +730,7 @@ export function createAdapter(
       );
     sqlite
       .prepare(
-        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,created_by,created_at) VALUES (?,? ,'draft',?,'usr_local',?)",
+        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,created_by,created_at) VALUES (?,? ,'draft',?,?,?)",
       )
       .run(
         draftId,
@@ -589,12 +739,20 @@ export function createAdapter(
           spec: 'morphism.contract.v1',
           metadata: { name: input.name, version: '0.1.0', status: 'draft' },
         }),
+        actorId,
         timestamp,
       );
-    appendAuditWith(sqlite, 'adapter.created', 'adapter', adapterId, {
-      projectId,
-      name: input.name,
-    });
+    appendAuditWith(
+      sqlite,
+      'adapter.created',
+      'adapter',
+      adapterId,
+      {
+        projectId,
+        name: input.name,
+      },
+      actorId,
+    );
     sqlite.exec('COMMIT');
     return mapAdapter(
       sqlite.prepare('SELECT * FROM adapters WHERE id=?').get(adapterId) as Record<string, unknown>,
@@ -653,6 +811,7 @@ export function getAdapter(adapterId: string):
 export function saveMappingDraft(
   adapterId: string,
   input: { mappings: unknown[]; ignoredSources: Array<{ name: string; reason?: string }> },
+  actorId = 'usr_local',
 ): unknown | undefined {
   const { sqlite } = openDatabase();
   try {
@@ -694,6 +853,7 @@ export function saveMappingDraft(
       'contract_version',
       adapter.active_draft_version_id,
       { adapterId, mappingCount: input.mappings.length, ignoredCount: input.ignoredSources.length },
+      actorId,
     );
     for (const mapping of input.mappings as Array<Record<string, unknown>>) {
       if (
@@ -1336,10 +1496,28 @@ export function updateSourceField(
     if (!row || !row.profile_json) return undefined;
     const profile = JSON.parse(String(row.profile_json)) as {
       fields: Array<Record<string, unknown>>;
+      previewRows?: Array<{ values?: Record<string, unknown> }>;
     };
     const field = profile.fields.find((item) => item.name === fieldName);
     if (!field) return undefined;
     Object.assign(field, patch);
+    const shouldRedact =
+      field.neverShareable === true ||
+      (Array.isArray(field.sensitiveKinds) && field.sensitiveKinds.length > 0);
+    if (shouldRedact) {
+      if (Array.isArray(field.commonValues))
+        field.commonValues = field.commonValues.map((entry) =>
+          entry && typeof entry === 'object'
+            ? { ...(entry as Record<string, unknown>), value: '<REDACTED>' }
+            : entry,
+        );
+      if (Array.isArray(field.maskedSamples))
+        field.maskedSamples = field.maskedSamples.map(() => '<REDACTED>');
+      for (const preview of profile.previewRows ?? []) {
+        if (preview.values && fieldName in preview.values)
+          preview.values[fieldName] = '<REDACTED>';
+      }
+    }
     sqlite
       .prepare('UPDATE source_artifacts SET profile_json=? WHERE id=?')
       .run(json(profile), sourceId);
@@ -2450,7 +2628,7 @@ function verifyAuditRows(rows: Record<string, unknown>[]): boolean {
   return true;
 }
 
-function appendAuditWith(
+export function appendAuditWith(
   sqlite: ReturnType<typeof openDatabase>['sqlite'],
   action: string,
   subjectType: string,

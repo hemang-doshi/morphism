@@ -33,6 +33,8 @@ export function openDatabase() {
 }
 
 export * from './repositories.js';
+export * from './integrations.js';
+export * from './temp-cleanup.js';
 export {
   adapters,
   aiAnalysisTasks,
@@ -44,6 +46,11 @@ export {
   clarificationItems,
   contractVersions,
   executions,
+  integrationCreationDrafts,
+  integrationMetadata,
+  integrationRules,
+  integrationRuleSnapshots,
+  integrationVerificationRuns,
   jobs,
   mappingMemory,
   memberships,
