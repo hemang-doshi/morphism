@@ -16,6 +16,34 @@ import { detectSensitiveValue } from '@morphism/security';
 import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 
+import {
+  integrationIntentInputSchema,
+  integrationIntentResponseSchema,
+  integrationRuleInputSchema,
+  materializeIntegrationRuleCandidate,
+  ruleInterpretationResponseSchema,
+  type IntegrationIntentInterpretation,
+  type IntegrationRuleInterpretation,
+} from './interpretation.js';
+
+export {
+  integrationEndpointKindSchema,
+  integrationIntentInputSchema,
+  integrationIntentResponseSchema,
+  integrationRuleCandidateSchema,
+  integrationRuleInputSchema,
+  interpretedEndpointDescriptorSchema,
+  materializeIntegrationRuleCandidate,
+  materializedIntegrationRuleSchema,
+  ruleInterpretationResponseSchema,
+} from './interpretation.js';
+export type {
+  IntegrationIntentInterpretation,
+  IntegrationRuleCandidate,
+  IntegrationRuleInterpretation,
+  MaterializedIntegrationRule,
+} from './interpretation.js';
+
 export type ProviderKind =
   | 'openai'
   | 'anthropic'
@@ -84,6 +112,18 @@ export type ProviderRuntimeOptions = {
   maxOutputTokens?: number;
   abortSignal?: AbortSignal;
 };
+
+export const interpretationProvenanceSchema = z
+  .object({
+    provider: z.enum(['openai', 'anthropic', 'gemini', 'mistral', 'openai_compatible']),
+    model: z.string().min(1).max(240),
+    promptTemplate: z.enum(['integration-intent-v1', 'integration-rule-v1']),
+    contextFingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    responseFingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  })
+  .strict();
+export type InterpretationProvenance = z.infer<typeof interpretationProvenanceSchema>;
+
 export class ProviderCapabilityError extends Error {
   constructor(
     message: string,
@@ -497,6 +537,133 @@ export async function runMappingAI(input: {
   };
 }
 
+export async function interpretIntegrationIntent(input: {
+  config: ProviderConfig;
+  secret: string;
+  goal: string;
+  model?: LanguageModel;
+  runtime?: ProviderRuntimeOptions;
+}): Promise<{
+  interpretation: IntegrationIntentInterpretation;
+  usage: { inputTokens: number; outputTokens: number };
+  provenance: InterpretationProvenance;
+}> {
+  const request = integrationIntentInputSchema.parse({ goal: input.goal });
+  if (
+    detectSensitiveValue(request.goal, 'integration goal').some(
+      (detection) => detection.blocksExternalTransmission,
+    )
+  )
+    throw new Error('Integration goal contains a credential or secret and cannot be sent.');
+
+  const context = { goal: request.goal };
+  const serializedContext = stableStringify(context);
+  const model = input.model ?? (await createProviderModel(input.config, input.secret));
+  const result = await generateText({
+    model,
+    output: Output.object({
+      schema: integrationIntentResponseSchema,
+      name: 'morphism_integration_intent',
+      description: 'A bounded Integration name, purpose, and source/destination description.',
+    }),
+    system:
+      'Describe one Morphism Integration from the supplied goal. Return conclusions only, never hidden reasoning, chain-of-thought, credentials, contract contents, or invented connector capability. Use only the allowed endpoint kinds. Keep assumptions explicit and ask a clarification when the goal does not establish a consequential detail.',
+    prompt: serializedContext,
+    temperature: 0,
+    maxOutputTokens: boundedOutputTokens(input.runtime?.maxOutputTokens, 700, 900),
+    ...mappingProviderOptions(input.config),
+    maxRetries: 0,
+    abortSignal: input.runtime?.abortSignal ?? AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS),
+  });
+  const interpretation = integrationIntentResponseSchema.parse(result.output);
+  return {
+    interpretation,
+    usage: {
+      inputTokens: tokenNumber(result.usage.inputTokens),
+      outputTokens: tokenNumber(result.usage.outputTokens),
+    },
+    provenance: interpretationProvenanceSchema.parse({
+      provider: input.config.provider,
+      model: input.config.model,
+      promptTemplate: 'integration-intent-v1',
+      contextFingerprint: fingerprint(serializedContext),
+      responseFingerprint: fingerprint(stableStringify(interpretation)),
+    }),
+  };
+}
+
+export async function interpretIntegrationRule(input: {
+  config: ProviderConfig;
+  secret: string;
+  text: string;
+  model?: LanguageModel;
+  runtime?: ProviderRuntimeOptions;
+}): Promise<{
+  interpretation: IntegrationRuleInterpretation;
+  usage: { inputTokens: number; outputTokens: number };
+  provenance: InterpretationProvenance;
+}> {
+  const request = integrationRuleInputSchema.parse({ text: input.text });
+  if (
+    detectSensitiveValue(request.text, 'integration rule').some(
+      (detection) => detection.blocksExternalTransmission,
+    )
+  )
+    throw new Error('Integration rule contains a credential or secret and cannot be sent.');
+
+  const context = { rule: request.text };
+  const serializedContext = stableStringify(context);
+  const model = input.model ?? (await createProviderModel(input.config, input.secret));
+  const result = await generateText({
+    model,
+    output: Output.object({
+      schema: ruleInterpretationResponseSchema,
+      name: 'morphism_integration_rule',
+      description: 'A closed Morphism transform or validation recipe with confirmation state.',
+    }),
+    system:
+      'Interpret one natural-language Morphism rule. Return conclusions only, never hidden reasoning, chain-of-thought, executable code, regex, provider data, or unsupported operations. Use exactly one allowed candidate. If any field, timezone, format, threshold, enum, or business meaning is consequentially ambiguous, return needs_confirmation with the safest valid closed candidate and one concrete question. Never activate or approve the rule.',
+    prompt: serializedContext,
+    temperature: 0,
+    maxOutputTokens: boundedOutputTokens(input.runtime?.maxOutputTokens, 900, 1_200),
+    ...mappingProviderOptions(input.config),
+    maxRetries: 0,
+    abortSignal: input.runtime?.abortSignal ?? AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS),
+  });
+  const response = ruleInterpretationResponseSchema.parse(result.output);
+  const structured = materializeIntegrationRuleCandidate(response.candidate);
+  const interpretation: IntegrationRuleInterpretation =
+    response.status === 'ready'
+      ? {
+          status: 'ready',
+          structured,
+          confidence: response.confidence,
+          assumptions: response.assumptions,
+          question: null,
+        }
+      : {
+          status: 'needs_confirmation',
+          structured,
+          confidence: response.confidence,
+          assumptions: response.assumptions,
+          question: response.question,
+        };
+  return {
+    interpretation,
+    usage: {
+      inputTokens: tokenNumber(result.usage.inputTokens),
+      outputTokens: tokenNumber(result.usage.outputTokens),
+    },
+    provenance: interpretationProvenanceSchema.parse({
+      provider: input.config.provider,
+      model: input.config.model,
+      promptTemplate: 'integration-rule-v1',
+      contextFingerprint: fingerprint(serializedContext),
+      responseFingerprint: fingerprint(stableStringify(interpretation)),
+    }),
+  };
+}
+
 export async function testProviderConnection(input: {
   config: ProviderConfig;
   secret: string;
@@ -769,6 +936,12 @@ function tokenNumber(value: unknown): number {
   if (value && typeof value === 'object' && 'total' in value && typeof value.total === 'number')
     return value.total;
   return 0;
+}
+
+function boundedOutputTokens(requested: number | undefined, fallback: number, maximum: number): number {
+  if (requested === undefined) return fallback;
+  if (!Number.isFinite(requested)) return fallback;
+  return Math.min(maximum, Math.max(64, Math.floor(requested)));
 }
 
 function sampleTypeToken(value: unknown, inferredType: string): string {
