@@ -74,7 +74,7 @@ import {
   type WorkspaceRole,
   updateProject,
   updateSourceField,
-  workspaceRoot,
+  morphismHome,
 } from '@morphism/database';
 import {
   contractChecksum,
@@ -846,7 +846,7 @@ export async function registerRoutes(
       if (bytes.length > formatLimit)
         throw fail(413, `This format is limited to ${Math.round(formatLimit / 1024 / 1024)} MB.`);
       const filename = safeFileName(part.filename);
-      const tempPath = resolve(workspaceRoot(), '.morphism', 'temp', `upload_${randomUUID()}`);
+      const tempPath = resolve(morphismHome(), 'temp', `upload_${randomUUID()}`);
       writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
       const artifact = createSourceArtifact({
         adapterId,
@@ -2008,7 +2008,7 @@ export async function registerRoutes(
         lineage?: boolean;
         selectedSheet?: string;
       };
-      const tempPath = resolve(workspaceRoot(), '.morphism', 'temp', `execution_${randomUUID()}`);
+      const tempPath = resolve(morphismHome(), 'temp', `execution_${randomUUID()}`);
       writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
       const execution = createExecution({
         contractVersionId: contractId,
@@ -2067,7 +2067,7 @@ export async function registerRoutes(
         format?: 'json' | 'ndjson' | 'csv';
         lineage?: boolean;
       };
-      const inputPath = resolve(workspaceRoot(), '.morphism', 'temp', `rerun_${randomUUID()}.json`);
+      const inputPath = resolve(morphismHome(), 'temp', `rerun_${randomUUID()}.json`);
       copyFileSync(source.rejectedPath, inputPath);
       const execution = createExecution({
         contractVersionId: body.contractVersionId,
@@ -2152,7 +2152,7 @@ export async function registerRoutes(
       throw fail(409, 'Published contract is not portable under the current runtime.');
     const files = await compileAdapterBundle(parsed.data as Contract);
     const exportId = `bundle_${randomUUID().replaceAll('-', '')}`;
-    const directory = resolve(workspaceRoot(), '.morphism', 'exports', exportId);
+    const directory = resolve(morphismHome(), 'exports', exportId);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeAdapterBundle(directory, files);
     appendAudit(

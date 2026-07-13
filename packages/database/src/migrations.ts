@@ -1,12 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { openDatabase, workspaceRoot } from './index.js';
+import { morphismHome, openDatabase } from './index.js';
 
 export function migrateDatabase(): string {
-  const home = process.env.MORPHISM_HOME
-    ? resolve(process.env.MORPHISM_HOME)
-    : resolve(workspaceRoot(), '.morphism');
+  const home = morphismHome();
 
   for (const directory of ['temp', 'retained', 'exports', 'logs']) {
     mkdirSync(resolve(home, directory), { recursive: true, mode: 0o700 });

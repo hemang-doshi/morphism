@@ -5,10 +5,13 @@ import { DatabaseSync } from 'node:sqlite';
 import * as schema from './schema.js';
 
 export function databasePath(): string {
-  const home = process.env.MORPHISM_HOME
+  return resolve(morphismHome(), 'morphism.db');
+}
+
+export function morphismHome(): string {
+  return process.env.MORPHISM_HOME
     ? resolve(process.env.MORPHISM_HOME)
     : resolve(workspaceRoot(), '.morphism');
-  return resolve(home, 'morphism.db');
 }
 
 export function workspaceRoot(from = process.cwd()): string {
