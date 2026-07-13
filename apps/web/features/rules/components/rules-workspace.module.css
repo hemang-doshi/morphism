@@ -1,0 +1,134 @@
+.page {
+  display: grid;
+  gap: 1rem;
+  width: min(100%, 74rem);
+  padding: clamp(1rem, 3vw, 2rem);
+  margin: 0 auto;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.header p {
+  margin: 0 0 0.5rem;
+  color: var(--compiler);
+  font: 650 0.7rem/1 var(--font-geist-mono), monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.header h1,
+.composer h2,
+.empty h2,
+.errorPanel h2 {
+  margin: 0;
+}
+
+.header h1 {
+  font-size: clamp(1.75rem, 4vw, 2.5rem);
+  letter-spacing: -0.04em;
+}
+
+.header span,
+.composer p,
+.empty p,
+.errorPanel p {
+  color: var(--muted-foreground);
+}
+
+.header > svg {
+  width: 2rem;
+  height: 2rem;
+  color: var(--compiler);
+}
+
+.composer,
+.rule,
+.empty,
+.errorPanel {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  box-shadow: var(--shadow-surface);
+}
+
+.composer label,
+.editor label {
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.composer > button {
+  justify-self: end;
+}
+
+.list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.rule[data-status='archived'] {
+  opacity: 0.72;
+}
+
+.rule[data-status='needs_confirmation'] {
+  border-color: color-mix(in oklch, var(--warning) 42%, var(--border));
+}
+
+.actions,
+.editor > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.editor {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.editor p,
+.notice,
+.error,
+.loading {
+  margin: 0;
+}
+
+.editor p,
+.notice {
+  padding: 0.75rem;
+  border-radius: var(--radius-lg);
+  color: var(--warning-foreground);
+  background: var(--warning-subtle);
+}
+
+.error {
+  padding: 0.75rem;
+  border-radius: var(--radius-lg);
+  color: var(--destructive-foreground);
+  background: var(--destructive-subtle);
+}
+
+.loading {
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 40rem) {
+  .header > svg {
+    display: none;
+  }
+
+  .composer > button,
+  .actions > button,
+  .editor > div > button {
+    width: 100%;
+  }
+}
