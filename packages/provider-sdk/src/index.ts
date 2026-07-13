@@ -322,11 +322,19 @@ export async function testProviderConnection(input: {
   const result = await generateText({
     model,
     output: Output.object({
-      schema: z.object({ connected: z.literal(true) }).strict(),
+      // Gemini rejects boolean literals in response schemas. Keep the runtime
+      // acknowledgement check below, but describe this field as a boolean to
+      // every provider.
+      schema: z.object({ connected: z.boolean() }).strict(),
     }),
     system: 'Return only the requested structured connection acknowledgement.',
     prompt: 'Confirm this provider connection. Do not process user or project data.',
     maxOutputTokens: 32,
+    // Gemini 2.5 models can spend a short test's full budget on hidden thinking.
+    // Disable it here so the fixed acknowledgement can be returned within 32 tokens.
+    ...(input.config.provider === 'gemini'
+      ? { providerOptions: { google: { thinkingConfig: { thinkingBudget: 0 } } } }
+      : {}),
     abortSignal: AbortSignal.timeout(input.config.timeoutMs),
   });
   if (!result.output.connected) throw new Error('Provider did not acknowledge the connection.');

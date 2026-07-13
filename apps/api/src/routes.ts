@@ -27,6 +27,7 @@ import {
   createAICall,
   createProject,
   createSourceArtifact,
+  createSupportBundle,
   deleteAuthSession,
   deleteAIHistory,
   deleteAIProviderConfig,
@@ -2062,6 +2063,13 @@ export async function registerRoutes(
         throw fail(400, error instanceof Error ? error.message : 'Project bundle import failed.');
       }
     },
+  );
+
+  app.get('/api/v1/support-bundle', async (request, reply) =>
+    reply
+      .type('application/json')
+      .header('content-disposition', 'attachment; filename="morphism-support-bundle.json"')
+      .send(createSupportBundle(actor(request).id)),
   );
 
   app.get('/api/v1/audit', async (request, reply) => {

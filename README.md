@@ -9,7 +9,7 @@ Raw source files remain local by default. AI is optional and outbound context is
 Requirements: Node.js 24+ and pnpm 11+.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
@@ -42,11 +42,13 @@ The contract—not the generated code—is authoritative. The same deterministic
 - `apps/web` — Next.js App Router interface
 - `apps/api` — Fastify local API
 - `apps/worker` — persistent local worker
-- `apps/cli` — command-line interface (Milestone 1)
+- `apps/cli` — complete local and CI command-line interface
 - `packages/*` — framework-independent domain packages
 - `docs/` — architecture, decisions, privacy, security, and reference material
 
 Implementation progress and verification evidence are tracked in [`docs/implementation-status.md`](docs/implementation-status.md). PRD coverage is tracked in [`docs/requirement-traceability.md`](docs/requirement-traceability.md).
+
+Start with the [five-minute quick start](docs/quick-start.md). Reference documentation covers the [CLI](docs/cli.md), [API](docs/api.md), [generated adapters](docs/generated-adapters.md), [sample integration](docs/sample-integration.md), [security](SECURITY.md), [retention](docs/data-retention.md), and [hosted boundary](docs/hosted-boundary.md). Contributors should read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 

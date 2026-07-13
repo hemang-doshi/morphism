@@ -468,6 +468,64 @@ export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Pro
   }
 }
 
+export function createSupportBundle(actorId = 'usr_local'): Record<string, unknown> {
+  const { sqlite } = openDatabase();
+  try {
+    const scalar = (statement: string) =>
+      Number((sqlite.prepare(statement).get() as { count: number }).count);
+    const schemaVersion = (
+      sqlite.prepare("SELECT value FROM system_state WHERE key='schema_version'").get() as
+        { value: string } | undefined
+    )?.value;
+    const jobs = sqlite
+      .prepare(
+        'SELECT type,status,COUNT(*) count FROM jobs GROUP BY type,status ORDER BY type,status',
+      )
+      .all() as Array<{ type: string; status: string; count: number }>;
+    const auditRows = sqlite
+      .prepare(
+        "SELECT rowid audit_sequence,* FROM audit_events WHERE organisation_id='org_local' ORDER BY rowid",
+      )
+      .all() as Record<string, unknown>[];
+    const bundle = {
+      format: 'morphism.support.bundle.v1',
+      generatedAt: now(),
+      application: { version: '0.1.0', schemaVersion: schemaVersion ?? 'unknown' },
+      runtime: { node: process.version, platform: process.platform, architecture: process.arch },
+      security: {
+        telemetry: 'disabled',
+        masterKeyConfigured: Boolean(process.env.MORPHISM_MASTER_KEY),
+        providerEnvironmentKeysConfigured: [
+          'MORPHISM_OPENAI_API_KEY',
+          'MORPHISM_ANTHROPIC_API_KEY',
+          'MORPHISM_GEMINI_API_KEY',
+          'MORPHISM_COMPATIBLE_API_KEY',
+        ].filter((name) => Boolean(process.env[name])),
+      },
+      counts: {
+        projects: scalar('SELECT COUNT(*) count FROM projects'),
+        adapters: scalar('SELECT COUNT(*) count FROM adapters'),
+        contracts: scalar('SELECT COUNT(*) count FROM contract_versions'),
+        sources: scalar('SELECT COUNT(*) count FROM source_artifacts'),
+        executions: scalar('SELECT COUNT(*) count FROM executions'),
+      },
+      jobs,
+      audit: { chainValid: verifyAuditRows(auditRows), eventCount: auditRows.length },
+      redaction: {
+        rawRowsIncluded: false,
+        filePathsIncluded: false,
+        secretsIncluded: false,
+        providerPayloadsIncluded: false,
+        userEmailsIncluded: false,
+      },
+    };
+    appendAuditWith(sqlite, 'support_bundle.exported', 'organisation', 'org_local', {}, actorId);
+    return bundle;
+  } finally {
+    sqlite.close();
+  }
+}
+
 export function createAdapter(
   projectId: string,
   input: { name: string; description?: string },

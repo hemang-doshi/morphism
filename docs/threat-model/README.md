@@ -27,6 +27,38 @@
 
 Controls and verification fixtures are expanded with the owning milestone. No external telemetry is enabled by default.
 
+## Data flow
+
+```mermaid
+flowchart LR
+  U["Browser or CLI"] -->|"local request / input"| A["Loopback API or CLI"]
+  A -->|"metadata, queue"| D[("SQLite")]
+  A -->|"generated temporary ID"| F["Restricted local files"]
+  D --> W["Worker"]
+  F --> W
+  W --> X["Bounded deterministic executor"]
+  A -->|"explicit approved minimized context"| P["BYOK provider"]
+  X --> O["Output, report, rejected rows, optional lineage"]
+  X --> B["Self-contained adapter bundle"]
+```
+
+Raw rows cross the provider boundary only through the explicit Privacy Preview action. Provider responses re-enter as untrusted suggestions. Exported adapters contain contracts/fixtures and deterministic code, not retained source files or credentials.
+
+## Threat register
+
+| Threat | Primary controls | Residual risk / verification |
+|---|---|---|
+| Malicious upload, parser DoS, decompression bomb | Extension/MIME/magic checks; XLSM/ZIP rejection; byte, expansion, row, field, cell, nesting and operation limits; streaming XLSX/CSV paths | Resource use within configured maxima; parser fuzz, malformed/deep/oversize/macro fixtures and scale gates |
+| Formula injection and stored XSS | Spreadsheet-compatible cells are prefixed; UI rendering escapes untrusted text; offline HTML packet escapes content | Downloads opened in unusual clients; formula and malicious-text regression fixtures |
+| Path traversal and local disclosure | Normalized display names, generated storage IDs, no user path joins, role/raw permission gates, restricted files | Same-OS-account filesystem access is trusted; traversal and permission tests |
+| Prompt injection and malicious model response | Minimized structured context, secret blocking, strict closed response/AST schemas, known-field checks, no auto-approval | Human may approve a plausible bad suggestion; mocked injection tests and required review evidence |
+| Provider-key theft and SSRF | Write-only keys, memory/env or domain-separated AES-GCM, redacted logs, endpoint acknowledgement, address/DNS/redirect controls | Compromised local account/process; endpoint regression tests and secure deployment guidance |
+| Privilege escalation, CSRF, session theft | Server-side roles plus independent raw permission, scrypt, hashed random sessions, expiry, HttpOnly/SameSite=Strict cookies, origin restriction | Local HTTP cannot set Secure; team API tests and loopback deployment requirement |
+| Audit tampering and published mutation | Previous-event hash chain verification, checksum-bound approvals, immutable published rows, distinct new drafts | An attacker controlling DB and application can rewrite history; chain/immutability tests and backups |
+| Unsafe expression/code execution | Closed bounded AST only; no JavaScript/Python operation; generated bundle embeds reviewed runtime | Runtime dependency compromise; unsupported-operation and bundle parity tests |
+| Data remanence | Default ephemeral inputs, AES-GCM opt-in retention, 24-hour execution expiry, explicit deletes, privacy-safe exports | SSD snapshots/backups may retain blocks; retention guide makes no forensic-erasure claim |
+| Supply-chain compromise | Frozen lockfile, minimal permissions in CI, production audit, generated provenance/checksums | Registry/account compromise; release checklist and dependency review |
+
 ## BYOK AI boundary controls
 
 | Threat | Control | Verification |

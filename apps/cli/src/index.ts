@@ -11,7 +11,7 @@ import {
   type Contract,
   type Row,
 } from '@morphism/contract';
-import { exportProjectBundle, importProjectBundle } from '@morphism/database';
+import { createSupportBundle, exportProjectBundle, importProjectBundle } from '@morphism/database';
 import { executeBuffer, type OutputFormat } from '@morphism/executor';
 import { detectDrift, type DriftProfile } from '@morphism/governance';
 import { parseSource, SOURCE_LIMITS } from '@morphism/parsers';
@@ -265,6 +265,13 @@ export async function executeCli(
       write(project);
       return ExitCode.success;
     }
+    if (command === 'support-bundle') {
+      const out = flag(rest, '--out');
+      const bundle = createSupportBundle();
+      if (out) writeFileSync(resolve(out), `${JSON.stringify(bundle, null, 2)}\n`);
+      write(out ? { output: resolve(out), redacted: true } : bundle);
+      return ExitCode.success;
+    }
     if (command === 'test') {
       const contract = readContract(rest[0] ?? '');
       const roundTrip = parseContractJson(contractToJson(contract));
@@ -289,7 +296,7 @@ export async function executeCli(
       return ExitCode.success;
     }
     errorOutput.write(
-      'Usage: morphism <init|profile|validate-contract|validate|schema|run|compile|diff|test|doctor|project-export|project-import> [options]\n',
+      'Usage: morphism <init|profile|validate-contract|validate|schema|run|compile|diff|test|doctor|project-export|project-import|support-bundle> [options]\n',
     );
     return ExitCode.invalidUsage;
   } catch (error) {

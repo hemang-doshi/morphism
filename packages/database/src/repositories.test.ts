@@ -10,6 +10,7 @@ import {
   createClarification,
   createProject,
   createSourceArtifact,
+  createSupportBundle,
   deleteProject,
   exportProjectBundle,
   getAdapter,
@@ -238,5 +239,30 @@ describe('project and adapter repositories', () => {
       sensitiveKinds: ['identifier'],
       neverShareable: true,
     });
+  });
+  it('exports redacted support diagnostics without secrets, raw values, or local paths', () => {
+    const previous = process.env.MORPHISM_OPENAI_API_KEY;
+    try {
+      process.env.MORPHISM_OPENAI_API_KEY = 'sk-support-secret';
+      const bundle = createSupportBundle();
+      const serialized = JSON.stringify(bundle);
+      expect(bundle).toMatchObject({
+        format: 'morphism.support.bundle.v1',
+        security: {
+          telemetry: 'disabled',
+          providerEnvironmentKeysConfigured: ['MORPHISM_OPENAI_API_KEY'],
+        },
+        redaction: {
+          rawRowsIncluded: false,
+          filePathsIncluded: false,
+          secretsIncluded: false,
+        },
+      });
+      expect(serialized).not.toContain('sk-support-secret');
+      expect(serialized).not.toContain(home);
+    } finally {
+      if (previous === undefined) delete process.env.MORPHISM_OPENAI_API_KEY;
+      else process.env.MORPHISM_OPENAI_API_KEY = previous;
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { MockLanguageModelV3 } from 'ai/test';
 import {
   aiResponseSchema,
@@ -162,6 +163,45 @@ describe('BYOK provider control plane', () => {
       ok: true,
       inputTokens: 4,
       outputTokens: 3,
+    });
+  });
+  it('uses a Gemini-compatible boolean acknowledgement schema', async () => {
+    let requestBody: Record<string, unknown> | undefined;
+    const model = createGoogleGenerativeAI({
+      apiKey: 'mock',
+      fetch: async (_input, init) => {
+        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: { role: 'model', parts: [{ text: JSON.stringify({ connected: true }) }] },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 4,
+              candidatesTokenCount: 3,
+              totalTokenCount: 7,
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    })('gemini-2.5-flash');
+
+    await expect(testProviderConnection({ config: { ...config, provider: 'gemini' }, secret: 'mock', model })).resolves.toEqual({
+      ok: true,
+      inputTokens: 4,
+      outputTokens: 3,
+    });
+    expect(requestBody).toMatchObject({
+      generationConfig: {
+        responseSchema: {
+          properties: { connected: { type: 'boolean' } },
+        },
+        thinkingConfig: { thinkingBudget: 0 },
+      },
     });
   });
 });
