@@ -1,15 +1,17 @@
 'use client';
 
-import type { IntegrationRule } from '@morphism/domain';
+import type { ExternalCallPreview, IntegrationRule } from '@morphism/domain';
 import { ArrowRight, Plus, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
+
+import { ExternalCallConfirmation } from '@/features/shared/components/external-call-confirmation';
 
 import { rulesApi } from '../api/rules';
 import { containsSecretLikeValue } from '../model/types';
 import { StructuredPolicyView } from './structured-policy-view';
 import styles from './rules.module.css';
 
-export type RuleComposerClient = Pick<typeof rulesApi, 'create' | 'confirm'>;
+export type RuleComposerClient = Pick<typeof rulesApi, 'create' | 'confirm' | 'preview'>;
 
 export function ContextRuleComposer({
   integrationId,
@@ -24,6 +26,10 @@ export function ContextRuleComposer({
   const [rules, setRules] = useState<IntegrationRule[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pendingCall, setPendingCall] = useState<{
+    text: string;
+    preview: ExternalCallPreview;
+  } | null>(null);
 
   async function addRule() {
     const normalized = text.trim();
@@ -35,10 +41,26 @@ export function ContextRuleComposer({
     setBusy(true);
     setError('');
     try {
-      const created = await client.create(integrationId, normalized);
+      const preview = await client.preview(integrationId, normalized);
+      setPendingCall({ text: normalized, preview });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'This rule could not be prepared.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmExternalCall(confirmationToken: string) {
+    if (!pendingCall) return;
+    setBusy(true);
+    setError('');
+    try {
+      const created = await client.create(integrationId, pendingCall.text, confirmationToken);
       setRules((current) => [...current, created]);
       setText('');
+      setPendingCall(null);
     } catch (reason) {
+      setPendingCall(null);
       setError(reason instanceof Error ? reason.message : 'This rule could not be interpreted.');
     } finally {
       setBusy(false);
@@ -78,6 +100,15 @@ export function ContextRuleComposer({
         <button type="button" disabled={busy} onClick={() => void onContinue?.([])}>Skip for now</button>
         {rules.length ? <button type="button" disabled={busy || needsConfirmation} onClick={() => void onContinue?.(rules)}>Continue to build <ArrowRight aria-hidden="true" size={15} /></button> : null}
       </footer>
+      {pendingCall ? (
+        <ExternalCallConfirmation
+          preview={pendingCall.preview}
+          confirmLabel="Send rule to provider"
+          pending={busy}
+          onCancel={() => setPendingCall(null)}
+          onConfirm={(token) => void confirmExternalCall(token)}
+        />
+      ) : null}
     </section>
   );
 }

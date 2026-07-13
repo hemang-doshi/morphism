@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { IntegrationCreationDraft } from '@morphism/domain';
+import type { ExternalCallPreview, IntegrationCreationDraft } from '@morphism/domain';
 import { describe, expect, it, vi } from 'vitest';
 
 import { IntentComposer, type IntentComposerClient } from './components/intent-composer';
@@ -29,49 +29,92 @@ const draft: IntegrationCreationDraft = {
   updatedAt: '2026-07-14T00:00:00.000Z',
 };
 
+const preview: ExternalCallPreview = {
+  environment: 'development',
+  method: 'POST',
+  endpoint: 'https://api.openai.com/v1/responses',
+  payload: { purpose: 'integration_intent', description: draft.goal },
+  credentialLabel: 'OpenAI · gpt-5-mini',
+  credentialStorage: 'session',
+  sideEffect: 'Sends this description to your provider and may incur provider usage charges.',
+  confirmationToken: 'confirm_intent_1',
+  expiresAt: '2026-07-14T00:05:00.000Z',
+};
+
 function intentClient(overrides: Partial<IntentComposerClient> = {}): IntentComposerClient {
   return {
     create: vi.fn().mockResolvedValue({ integrationId: 'integration_1' }),
+    previewInterpretation: vi.fn().mockResolvedValue(preview),
     interpret: vi.fn().mockResolvedValue(draft),
     ...overrides,
   };
 }
 
 describe('Integration intent flow', () => {
-  it('persists the goal before interpretation and continues with the same recoverable draft', async () => {
+  it('persists the goal, previews the provider request, and interprets only after confirmation', async () => {
     const user = userEvent.setup();
     const create = vi.fn().mockResolvedValue({ integrationId: 'integration_1' });
+    const previewInterpretation = vi.fn().mockResolvedValue(preview);
     const interpret = vi.fn().mockResolvedValue(draft);
     const onInterpreted = vi.fn();
-    render(<IntentComposer client={intentClient({ create, interpret })} onInterpreted={onInterpreted} />);
+    render(
+      <IntentComposer
+        client={intentClient({ create, previewInterpretation, interpret })}
+        onInterpreted={onInterpreted}
+      />,
+    );
 
     const goal = 'Take supplier product data from their API into our catalogue API.';
     await user.type(screen.getByLabelText('Integration description'), goal);
     await user.click(screen.getByRole('button', { name: 'Understand this integration' }));
 
     expect(create).toHaveBeenCalledWith(goal);
-    expect(interpret).toHaveBeenCalledWith('integration_1', goal);
+    expect(previewInterpretation).toHaveBeenCalledWith('integration_1', goal);
+    expect(interpret).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Confirm provider request' })).toBeInTheDocument();
+    expect(screen.getByText('https://api.openai.com/v1/responses')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Send description to provider' }));
+
+    expect(interpret).toHaveBeenCalledWith('integration_1', goal, 'confirm_intent_1');
     expect(onInterpreted).toHaveBeenCalledWith(draft);
+  });
+
+  it('does not call the provider when external request confirmation is cancelled', async () => {
+    const user = userEvent.setup();
+    const interpret = vi.fn().mockResolvedValue(draft);
+    render(<IntentComposer client={intentClient({ interpret })} />);
+
+    await user.type(screen.getByLabelText('Integration description'), draft.goal);
+    await user.click(screen.getByRole('button', { name: 'Understand this integration' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel provider request' }));
+
+    expect(interpret).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('preserves the input and retries interpretation without creating a duplicate Integration', async () => {
     const user = userEvent.setup();
     const create = vi.fn().mockResolvedValue({ integrationId: 'integration_1' });
+    const previewInterpretation = vi.fn().mockResolvedValue(preview);
     const interpret = vi
       .fn()
       .mockRejectedValueOnce(new Error('Provider timed out before returning a proposal.'))
       .mockResolvedValueOnce(draft);
-    render(<IntentComposer client={intentClient({ create, interpret })} />);
+    render(<IntentComposer client={intentClient({ create, previewInterpretation, interpret })} />);
 
     const input = screen.getByLabelText('Integration description');
     await user.type(input, draft.goal);
     await user.click(screen.getByRole('button', { name: 'Understand this integration' }));
+    await user.click(screen.getByRole('button', { name: 'Send description to provider' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Provider timed out');
     expect(input).toHaveValue(draft.goal);
     await user.click(screen.getByRole('button', { name: 'Retry understanding' }));
+    await user.click(screen.getByRole('button', { name: 'Send description to provider' }));
 
     expect(create).toHaveBeenCalledTimes(1);
+    expect(previewInterpretation).toHaveBeenCalledTimes(2);
     expect(interpret).toHaveBeenCalledTimes(2);
   });
 

@@ -1,12 +1,24 @@
-import { integrationRuleSchema, type IntegrationRule } from '@morphism/domain';
+import {
+  externalCallPreviewSchema,
+  integrationRuleSchema,
+  type ExternalCallPreview,
+  type IntegrationRule,
+} from '@morphism/domain';
 
 import { apiRequest } from '@/features/shared/api/client';
 
 export const rulesApi = {
-  create(integrationId: string, text: string): Promise<IntegrationRule> {
+  preview(integrationId: string, text: string, ruleId?: string): Promise<ExternalCallPreview> {
+    return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/rules/preview`, {
+      method: 'POST',
+      body: { text, ...(ruleId ? { ruleId } : {}) },
+      parse: (value) => externalCallPreviewSchema.parse(value),
+    });
+  },
+  create(integrationId: string, text: string, confirmationToken: string): Promise<IntegrationRule> {
     return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/rules`, {
       method: 'POST',
-      body: { text },
+      body: { text, confirmationToken },
       parse: (value) => integrationRuleSchema.parse(value),
     });
   },
@@ -24,12 +36,13 @@ export const rulesApi = {
     integrationId: string,
     ruleId: string,
     input: { text: string; expectedRevision: number },
+    confirmationToken: string,
   ): Promise<IntegrationRule> {
     return apiRequest(
       `/integrations/${encodeURIComponent(integrationId)}/rules/${encodeURIComponent(ruleId)}`,
       {
         method: 'PATCH',
-        body: input,
+        body: { ...input, confirmationToken },
         parse: (value) => integrationRuleSchema.parse(value),
       },
     );

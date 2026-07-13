@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { IntegrationRule } from '@morphism/domain';
+import type { ExternalCallPreview, IntegrationRule } from '@morphism/domain';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,8 +23,21 @@ const activeRule: IntegrationRule = {
   updatedAt: '2026-07-14T00:00:00.000Z',
 };
 
+const preview: ExternalCallPreview = {
+  environment: 'development',
+  method: 'POST',
+  endpoint: 'https://api.openai.com/v1/responses',
+  payload: { purpose: 'integration_rule', text: activeRule.text },
+  credentialLabel: 'OpenAI · gpt-5-mini',
+  credentialStorage: 'session',
+  sideEffect: 'Sends this rule to your provider and may incur provider usage charges.',
+  confirmationToken: 'confirm_rule_1',
+  expiresAt: '2026-07-14T00:05:00.000Z',
+};
+
 function client(overrides: Partial<RuleComposerClient> = {}): RuleComposerClient {
   return {
+    preview: vi.fn().mockResolvedValue(preview),
     create: vi.fn().mockResolvedValue(activeRule),
     confirm: vi.fn().mockResolvedValue(activeRule),
     ...overrides,
@@ -43,13 +56,23 @@ describe('Context and rules onboarding', () => {
 
   it('persists a natural-language rule and shows only its closed structured interpretation', async () => {
     const user = userEvent.setup();
+    const previewRule = vi.fn().mockResolvedValue(preview);
     const create = vi.fn().mockResolvedValue(activeRule);
-    render(<ContextRuleComposer integrationId="integration_1" client={client({ create })} />);
+    render(
+      <ContextRuleComposer
+        integrationId="integration_1"
+        client={client({ preview: previewRule, create })}
+      />,
+    );
 
     await user.type(screen.getByLabelText('Integration context or rule'), activeRule.text);
     await user.click(screen.getByRole('button', { name: 'Add rule' }));
 
-    expect(create).toHaveBeenCalledWith('integration_1', activeRule.text);
+    expect(previewRule).toHaveBeenCalledWith('integration_1', activeRule.text);
+    expect(create).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Send rule to provider' }));
+
+    expect(create).toHaveBeenCalledWith('integration_1', activeRule.text, 'confirm_rule_1');
     expect(await screen.findByText('Validation rule')).toBeInTheDocument();
     expect(screen.getByText('sku')).toBeInTheDocument();
     expect(screen.queryByText(/provider response/i)).not.toBeInTheDocument();
@@ -69,6 +92,7 @@ describe('Context and rules onboarding', () => {
 
     await user.type(screen.getByLabelText('Integration context or rule'), ambiguous.text);
     await user.click(screen.getByRole('button', { name: 'Add rule' }));
+    await user.click(screen.getByRole('button', { name: 'Send rule to provider' }));
     expect(await screen.findByText(/needs one confirmation/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Confirm interpretation' }));
     expect(confirm).toHaveBeenCalledWith('integration_1', 'rule_2');
@@ -96,6 +120,7 @@ describe('Context and Rules workspace', () => {
     const update = vi.fn().mockResolvedValue({ ...activeRule, text: 'Require a nonblank SKU.', revision: 2 });
     renderWorkspace({
       list: vi.fn().mockResolvedValue([activeRule]),
+      preview: vi.fn().mockResolvedValue(preview),
       create: vi.fn(),
       confirm: vi.fn(),
       update,
@@ -110,11 +135,13 @@ describe('Context and Rules workspace', () => {
     await user.clear(editor);
     await user.type(editor, 'Require a nonblank SKU.');
     await user.click(screen.getByRole('button', { name: 'Save rule' }));
+    expect(update).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Send rule to provider' }));
 
     expect(update).toHaveBeenCalledWith('integration_1', 'rule_1', {
       text: 'Require a nonblank SKU.',
       expectedRevision: 1,
-    });
+    }, 'confirm_rule_1');
     expect(await screen.findByText('Require a nonblank SKU.')).toBeInTheDocument();
   });
 
@@ -123,6 +150,7 @@ describe('Context and Rules workspace', () => {
     const archive = vi.fn().mockResolvedValue({ ...activeRule, status: 'archived' });
     renderWorkspace({
       list: vi.fn().mockResolvedValue([activeRule]),
+      preview: vi.fn().mockResolvedValue(preview),
       create: vi.fn(),
       confirm: vi.fn(),
       update: vi.fn(),

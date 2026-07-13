@@ -1,6 +1,8 @@
 import {
+  externalCallPreviewSchema,
   integrationCreationDraftSchema,
   integrationDetailSchema,
+  type ExternalCallPreview,
   type IntegrationCreationDraft,
   type IntegrationEndpointSummary,
   type DraftRule,
@@ -23,10 +25,21 @@ export const creationDraftApi = {
     });
     return { integrationId: integration.id };
   },
-  interpret(integrationId: string, goal: string): Promise<IntegrationCreationDraft> {
-    return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/interpret-intent`, {
+  previewInterpretation(integrationId: string, goal: string): Promise<ExternalCallPreview> {
+    return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/interpret-intent/preview`, {
       method: 'POST',
       body: { goal },
+      parse: (value) => externalCallPreviewSchema.parse(value),
+    });
+  },
+  interpret(
+    integrationId: string,
+    goal: string,
+    confirmationToken: string,
+  ): Promise<IntegrationCreationDraft> {
+    return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/interpret-intent`, {
+      method: 'POST',
+      body: { goal, confirmationToken },
       parse: (value) => integrationCreationDraftSchema.parse(value),
     });
   },

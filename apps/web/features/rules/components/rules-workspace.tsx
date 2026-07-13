@@ -1,12 +1,13 @@
 'use client';
 
-import type { IntegrationRule } from '@morphism/domain';
+import type { ExternalCallPreview, IntegrationRule } from '@morphism/domain';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Archive, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { ExternalCallConfirmation } from '@/features/shared/components/external-call-confirmation';
 
 import { rulesApi } from '../api/rules';
 import { containsSecretLikeValue } from '../model/types';
@@ -15,7 +16,7 @@ import styles from './rules-workspace.module.css';
 
 export type RulesWorkspaceClient = Pick<
   typeof rulesApi,
-  'archive' | 'confirm' | 'create' | 'list' | 'remove' | 'update'
+  'archive' | 'confirm' | 'create' | 'list' | 'preview' | 'remove' | 'update'
 >;
 
 function replaceRule(rules: IntegrationRule[], next: IntegrationRule) {
@@ -41,6 +42,12 @@ export function RulesWorkspace({
   const [editText, setEditText] = useState('');
   const [notice, setNotice] = useState('');
   const [validationError, setValidationError] = useState('');
+  const [pendingCall, setPendingCall] = useState<{
+    kind: 'create' | 'update';
+    text: string;
+    rule?: IntegrationRule;
+    preview: ExternalCallPreview;
+  } | null>(null);
 
   async function synchronize(next: IntegrationRule, message: string) {
     queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) => replaceRule(current, next));
@@ -54,8 +61,10 @@ export function RulesWorkspace({
   }
 
   const createRule = useMutation({
-    mutationFn: (text: string) => client.create(integrationId, text),
+    mutationFn: (input: { text: string; confirmationToken: string }) =>
+      client.create(integrationId, input.text, input.confirmationToken),
     onSuccess: async (created) => {
+      setPendingCall(null);
       queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) => [...current, created]);
       setDraftText('');
       setNotice(
@@ -67,18 +76,24 @@ export function RulesWorkspace({
     },
   });
   const updateRule = useMutation({
-    mutationFn: (input: { rule: IntegrationRule; text: string }) =>
+    mutationFn: (input: { rule: IntegrationRule; text: string; confirmationToken: string }) =>
       client.update(integrationId, input.rule.id, {
         text: input.text,
         expectedRevision: input.rule.revision,
-      }),
+      }, input.confirmationToken),
     onSuccess: async (updated) => {
+      setPendingCall(null);
       setEditing(null);
       await synchronize(
         updated,
         'Rule updated. Published versions remain immutable; safe tests will rerun for the active draft.',
       );
     },
+  });
+  const previewRule = useMutation({
+    mutationFn: (input: { kind: 'create' | 'update'; text: string; rule?: IntegrationRule }) =>
+      client.preview(integrationId, input.text, input.rule?.id).then((preview) => ({ ...input, preview })),
+    onSuccess: (next) => setPendingCall(next),
   });
   const archiveRule = useMutation({
     mutationFn: (rule: IntegrationRule) => client.archive(integrationId, rule.id, rule.revision),
@@ -117,8 +132,9 @@ export function RulesWorkspace({
   }
 
   const mutationError =
-    createRule.error ?? updateRule.error ?? archiveRule.error ?? confirmRule.error ?? removeRule.error;
+    previewRule.error ?? createRule.error ?? updateRule.error ?? archiveRule.error ?? confirmRule.error ?? removeRule.error;
   const busy =
+    previewRule.isPending ||
     createRule.isPending ||
     updateRule.isPending ||
     archiveRule.isPending ||
@@ -156,7 +172,7 @@ export function RulesWorkspace({
           disabled={busy}
           onClick={() => {
             const text = validate(draftText);
-            if (text) createRule.mutate(text);
+            if (text) previewRule.mutate({ kind: 'create', text });
           }}
         >
           <Plus aria-hidden="true" /> Add rule
@@ -204,7 +220,7 @@ export function RulesWorkspace({
                       disabled={busy}
                       onClick={() => {
                         const text = validate(editText);
-                        if (text) updateRule.mutate({ rule, text });
+                        if (text) previewRule.mutate({ kind: 'update', rule, text });
                       }}
                     >
                       Save rule
@@ -257,6 +273,25 @@ export function RulesWorkspace({
             </article>
           ))}
         </section>
+      ) : null}
+      {pendingCall ? (
+        <ExternalCallConfirmation
+          preview={pendingCall.preview}
+          confirmLabel="Send rule to provider"
+          pending={createRule.isPending || updateRule.isPending}
+          onCancel={() => setPendingCall(null)}
+          onConfirm={(confirmationToken) => {
+            if (pendingCall.kind === 'update' && pendingCall.rule) {
+              updateRule.mutate({
+                rule: pendingCall.rule,
+                text: pendingCall.text,
+                confirmationToken,
+              });
+              return;
+            }
+            createRule.mutate({ text: pendingCall.text, confirmationToken });
+          }}
+        />
       ) : null}
     </main>
   );

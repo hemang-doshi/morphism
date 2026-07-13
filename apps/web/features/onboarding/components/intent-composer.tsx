@@ -3,12 +3,17 @@
 import { ArrowRight, RotateCcw, Sparkles } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { IntegrationCreationDraft } from '@morphism/domain';
+import type { ExternalCallPreview, IntegrationCreationDraft } from '@morphism/domain';
+
+import { ExternalCallConfirmation } from '@/features/shared/components/external-call-confirmation';
 
 import { creationDraftApi } from '../api/creation-draft';
 import styles from './creation.module.css';
 
-export type IntentComposerClient = Pick<typeof creationDraftApi, 'create' | 'interpret'>;
+export type IntentComposerClient = Pick<
+  typeof creationDraftApi,
+  'create' | 'interpret' | 'previewInterpretation'
+>;
 
 const examples = [
   'Normalize a supplier catalogue CSV into our product API contract.',
@@ -30,6 +35,11 @@ export function IntentComposer({
   const [integrationId, setIntegrationId] = useState(initialIntegrationId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pendingCall, setPendingCall] = useState<{
+    integrationId: string;
+    goal: string;
+    preview: ExternalCallPreview;
+  } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   async function submit(event?: FormEvent<HTMLFormElement>) {
@@ -50,9 +60,29 @@ export function IntentComposer({
           window.history.replaceState(window.history.state, '', url);
         }
       }
-      const draft = await client.interpret(recoverableId, goal);
+      const preview = await client.previewInterpretation(recoverableId, goal);
+      setPendingCall({ integrationId: recoverableId, goal, preview });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Morphism could not understand this Integration yet.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmInterpretation(confirmationToken: string) {
+    if (!pendingCall) return;
+    setBusy(true);
+    setError('');
+    try {
+      const draft = await client.interpret(
+        pendingCall.integrationId,
+        pendingCall.goal,
+        confirmationToken,
+      );
+      setPendingCall(null);
       onInterpreted?.(draft);
     } catch (reason) {
+      setPendingCall(null);
       setError(reason instanceof Error ? reason.message : 'Morphism could not understand this Integration yet.');
     } finally {
       setBusy(false);
@@ -96,6 +126,15 @@ export function IntentComposer({
         <strong>What happens next</strong>
         <span>Morphism sends only this minimized description to your verified provider, then returns source and destination proposals for you to confirm.</span>
       </aside>
+      {pendingCall ? (
+        <ExternalCallConfirmation
+          preview={pendingCall.preview}
+          confirmLabel="Send description to provider"
+          pending={busy}
+          onCancel={() => setPendingCall(null)}
+          onConfirm={(token) => void confirmInterpretation(token)}
+        />
+      ) : null}
     </section>
   );
 }
