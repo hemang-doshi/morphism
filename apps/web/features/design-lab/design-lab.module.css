@@ -1,0 +1,552 @@
+.lab {
+  --lab-ink: #15151f;
+  --lab-muted: #69697a;
+  --lab-line: color-mix(in srgb, var(--lab-ink) 14%, transparent);
+  --lab-violet: #6d55f7;
+  --lab-cyan: #21b8d6;
+  display: grid;
+  gap: 1.25rem;
+  padding: 1.5rem;
+  color: var(--lab-ink);
+  background: #f5f5f8;
+  font-family: var(--font-sans, Geist, Inter, system-ui, sans-serif);
+}
+
+.labHeader {
+  display: grid;
+  gap: 0.35rem;
+  max-width: 68rem;
+}
+
+.labHeader h1,
+.labHeader p,
+.direction h2,
+.direction h3,
+.direction p {
+  margin: 0;
+}
+
+.labHeader p {
+  max-width: 68ch;
+  color: var(--lab-muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: stretch;
+}
+
+.direction {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--lab-line);
+  border-radius: 1.1rem;
+  background: #fff;
+  box-shadow: 0 1rem 2.5rem rgb(30 27 75 / 7%);
+}
+
+.direction[data-selected='true'] {
+  outline: 2px solid color-mix(in srgb, var(--lab-violet) 65%, white);
+  outline-offset: 0.15rem;
+}
+
+.directionHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1rem 0.8rem;
+  border-bottom: 1px solid var(--lab-line);
+}
+
+.directionHeader p {
+  margin-top: 0.25rem;
+  color: var(--lab-muted);
+  font-size: 0.78rem;
+}
+
+.selected {
+  align-self: start;
+  flex: 0 0 auto;
+  border-radius: 99rem;
+  padding: 0.3rem 0.55rem;
+  color: #4d38cf;
+  background: #eeeaff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.stateLabel {
+  display: block;
+  color: var(--lab-muted);
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.stateTitle {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.88rem;
+  font-weight: 720;
+}
+
+.mapping {
+  display: block;
+  margin-top: 0.45rem;
+  font-family: var(--font-mono, 'SFMono-Regular', Consolas, monospace);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--lab-muted);
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
+.heroTitle,
+.intent,
+.actionLabel {
+  display: block;
+  margin-top: 0.3rem;
+}
+
+.heroTitle {
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.intent {
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.actionLabel {
+  width: fit-content;
+  border-radius: 999px;
+  padding: 0.25rem 0.45rem;
+  color: #4d38cf;
+  background: #eeeaff;
+  font-size: 0.68rem;
+  font-weight: 750;
+}
+
+.scenario {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.scenarioSection {
+  min-width: 0;
+  border: 1px solid var(--lab-line);
+  border-radius: 0.7rem;
+  padding: 0.75rem;
+  background: color-mix(in srgb, white 90%, transparent);
+}
+
+.scenarioLedger {
+  counter-reset: lab-surface;
+  gap: 0;
+}
+
+.scenarioLedger .scenarioSection {
+  position: relative;
+  border: 0;
+  border-bottom: 1px solid #dedcd6;
+  border-radius: 0;
+  padding-left: 3rem;
+  background: transparent;
+  counter-increment: lab-surface;
+}
+
+.scenarioLedger .scenarioSection::before {
+  position: absolute;
+  top: 0.8rem;
+  left: 0.85rem;
+  color: #7d746a;
+  content: counter(lab-surface, decimal-leading-zero);
+  font-family: ui-monospace, monospace;
+  font-size: 0.68rem;
+}
+
+.scenarioAtlas {
+  position: relative;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-left: 1.7rem;
+}
+
+.scenarioAtlas .scenarioSection {
+  position: relative;
+  color: #e9edf8;
+  border-color: #2d3750;
+  background: rgb(19 25 41 / 94%);
+}
+
+.scenarioAtlas .scenarioSection::before {
+  position: absolute;
+  top: 1rem;
+  left: -2.1rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 2px solid #111522;
+  border-radius: 50%;
+  background: var(--lab-cyan);
+  content: '';
+}
+
+.scenarioAtlas .scenarioSection:first-child,
+.scenarioAtlas .scenarioSection:nth-child(8),
+.scenarioAtlas .scenarioSection:last-child {
+  grid-column: 1 / -1;
+}
+
+.scenarioCompiler {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.scenarioCompiler .scenarioSection:first-child,
+.scenarioCompiler .scenarioSection:nth-child(8),
+.scenarioCompiler .scenarioSection:last-child {
+  grid-column: 1 / -1;
+}
+
+.scenarioCompiler .scenarioSection:nth-child(6),
+.scenarioCompiler .scenarioSection:nth-child(7) {
+  border-left: 3px solid color-mix(in srgb, var(--lab-violet) 74%, white);
+}
+
+.contractPath,
+.variantPath {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+  gap: 0.35rem;
+  align-items: center;
+  margin-top: 0.45rem;
+  color: inherit;
+  font-size: 0.64rem;
+  text-align: center;
+}
+
+.contractPath code,
+.variantPath code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variantSection {
+  display: grid;
+  gap: 0.8rem;
+  border: 1px solid var(--lab-line);
+  border-radius: 1rem;
+  padding: 1rem;
+  background: #fff;
+}
+
+.variantSection h2,
+.variantSection p {
+  margin: 0;
+}
+
+.variantSection p {
+  margin-top: 0.25rem;
+  max-width: 72ch;
+  color: var(--lab-muted);
+  font-size: 0.8rem;
+}
+
+.variantGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.variantCard {
+  display: grid;
+  gap: 0.55rem;
+  min-width: 0;
+  border: 1px solid #dedfe8;
+  border-radius: 0.7rem;
+  padding: 0.75rem;
+  color: #171823;
+  background: #fafafe;
+  font-size: 0.7rem;
+}
+
+.variantDark {
+  color: #ededf5;
+  border-color: #30313f;
+  background: #171821;
+}
+
+.variantCompact {
+  gap: 0.35rem;
+  padding: 0.5rem;
+  font-size: 0.65rem;
+}
+
+.variantReduced .variantPath {
+  gap: 0.2rem;
+}
+
+.variantReduced .variantPath span {
+  color: var(--lab-muted);
+}
+
+.ledger {
+  background: #fbfaf8;
+  font-family: Charter, 'Bitstream Charter', 'Iowan Old Style', Georgia, serif;
+}
+
+.ledgerBody {
+  display: grid;
+}
+
+.ledgerState {
+  display: grid;
+  grid-template-columns: 2.4rem minmax(0, 1fr);
+  gap: 0.7rem;
+  padding: 0.95rem 1rem;
+  border-bottom: 1px solid #dedcd6;
+}
+
+.ledgerState:last-child {
+  border-bottom: 0;
+}
+
+.ledgerIndex {
+  color: #7d746a;
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+}
+
+.atlas {
+  color: #e9edf8;
+  border-color: #283047;
+  background: #111522;
+  font-family: var(--font-mono, 'SFMono-Regular', Consolas, monospace);
+}
+
+.atlas .directionHeader,
+.atlasState {
+  border-color: #283047;
+}
+
+.atlas .directionHeader p,
+.atlas .stateLabel,
+.atlas .meta {
+  color: #939bb1;
+}
+
+.atlasBody {
+  position: relative;
+  display: grid;
+  gap: 0.8rem;
+  min-height: 20rem;
+  padding: 1rem;
+  background-image:
+    linear-gradient(rgb(123 144 199 / 8%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(123 144 199 / 8%) 1px, transparent 1px);
+  background-size: 1.25rem 1.25rem;
+}
+
+.atlasPath {
+  position: absolute;
+  inset: 3.2rem auto auto 1.9rem;
+  width: 2px;
+  height: 10.4rem;
+  background: linear-gradient(var(--lab-cyan), var(--lab-violet));
+  box-shadow: 0 0 1rem rgb(33 184 214 / 55%);
+}
+
+.atlasState {
+  position: relative;
+  margin-left: 1.7rem;
+  padding: 0.85rem;
+  border: 1px solid #2d3750;
+  border-radius: 0.7rem;
+  background: rgb(19 25 41 / 92%);
+}
+
+.atlasState::before {
+  position: absolute;
+  top: 1rem;
+  left: -2.1rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border: 2px solid #111522;
+  border-radius: 50%;
+  background: var(--lab-cyan);
+  content: '';
+}
+
+.compilerBody {
+  display: grid;
+  gap: 0.8rem;
+  padding: 1rem;
+  background:
+    radial-gradient(circle at 85% 5%, rgb(109 85 247 / 10%), transparent 45%),
+    #fcfcfe;
+}
+
+.compilerFlow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.4rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.contractBlock,
+.compilerCore {
+  min-width: 0;
+  border: 1px solid #dcdde8;
+  border-radius: 0.65rem;
+  padding: 0.7rem;
+  background: rgb(255 255 255 / 88%);
+}
+
+.contractBlock code {
+  display: block;
+  margin-top: 0.35rem;
+  overflow: hidden;
+  font-size: 0.66rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compilerCore {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-color: color-mix(in srgb, var(--lab-violet) 45%, #dcdde8);
+  color: #4f3ad3;
+  background: linear-gradient(145deg, #f2efff, #ecfaff);
+  font-size: 0.65rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.compilerCore::before,
+.compilerCore::after {
+  position: absolute;
+  top: 50%;
+  width: 0.55rem;
+  height: 1px;
+  background: linear-gradient(90deg, var(--lab-cyan), var(--lab-violet));
+  content: '';
+}
+
+.compilerCore::before {
+  right: 100%;
+}
+
+.compilerCore::after {
+  left: 100%;
+}
+
+.compilerState {
+  border: 1px solid #e1e2eb;
+  border-radius: 0.7rem;
+  padding: 0.8rem;
+  background: rgb(255 255 255 / 82%);
+}
+
+.compilerState[data-tone='decision'] {
+  border-left: 3px solid #9a6bf7;
+}
+
+@media (max-width: 960px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .direction {
+    max-width: 42rem;
+  }
+
+  .variantGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .lab {
+    padding: 0.8rem;
+  }
+
+  .directionHeader {
+    align-items: start;
+    flex-direction: column;
+  }
+
+  .scenarioAtlas,
+  .scenarioCompiler,
+  .variantGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .scenarioAtlas .scenarioSection,
+  .scenarioCompiler .scenarioSection {
+    grid-column: 1;
+  }
+
+  .contractPath,
+  .variantPath {
+    grid-template-columns: 1fr;
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .direction {
+    scroll-behavior: auto;
+  }
+
+  .atlasPath {
+    box-shadow: none;
+  }
+}
+
+:global(html[data-theme='dark']) .lab {
+  --lab-ink: #ededf5;
+  --lab-muted: #aaaaba;
+  background: #0f1017;
+}
+
+:global(html[data-theme='dark']) .direction:not(.atlas),
+:global(html[data-theme='dark']) .compilerState,
+:global(html[data-theme='dark']) .contractBlock {
+  border-color: #30313f;
+  background: #171821;
+}
+
+:global(html[data-theme='dark']) .ledgerState,
+:global(html[data-theme='dark']) .directionHeader {
+  border-color: #30313f;
+}
+
+:global(html[data-theme='dark']) .compilerBody {
+  background: radial-gradient(circle at 85% 5%, rgb(109 85 247 / 16%), transparent 45%), #12131b;
+}
+
+:global(html[data-theme='dark']) .scenarioSection,
+:global(html[data-theme='dark']) .variantSection {
+  border-color: #30313f;
+  background: #171821;
+}
+
+:global(html[data-theme='dark']) .scenarioLedger .scenarioSection {
+  background: transparent;
+}
+
+:global(html[data-density='compact']) .scenarioSection {
+  padding-block: 0.55rem;
+}
