@@ -65,7 +65,10 @@ import {
   saveWorkspaceMember,
   saveWorkspaceSettings,
   cancelExecution,
+  createAIAnalysisTask,
   executionArtifactPaths,
+  findActiveAIAnalysisTask,
+  getAIAnalysisTask,
   type AIProviderConfigRecord,
   type WorkspaceActor,
   type WorkspaceRole,
@@ -100,6 +103,8 @@ import {
   combineAIWithDeterministic,
   preparePrivacyPreview,
   providerEndpoint,
+  PROVIDER_ATTEMPT_TIMEOUT_MS,
+  resolveModelCapabilities,
   runMappingAI,
   testProviderConnection,
   type ProfileFieldForAI,
@@ -123,6 +128,7 @@ import {
   getSessionProviderSecret,
   setSessionProviderSecret,
 } from './provider-secrets.js';
+import { AIAnalysisTaskManager } from './ai-analysis.js';
 import {
   clearSessionCookie,
   hashPassword,
@@ -136,6 +142,7 @@ import {
 const objectBody = { type: 'object', additionalProperties: false } as const;
 const fail = (statusCode: number, message: string) =>
   Object.assign(new Error(message), { statusCode });
+const expose = (error: Error) => Object.assign(error, { expose: true });
 const requestActors = new WeakMap<FastifyRequest, WorkspaceActor>();
 const actor = (request: FastifyRequest): WorkspaceActor => {
   const value = requestActors.get(request);
@@ -165,8 +172,6 @@ function providerConfig(record: AIProviderConfigRecord): ProviderConfig {
     ...(record.endpoint ? { endpoint: record.endpoint } : {}),
     ...(typeof config.organisationId === 'string' ? { organisationId: config.organisationId } : {}),
     ...(typeof config.projectId === 'string' ? { projectId: config.projectId } : {}),
-    maxTokens: Number(config.maxTokens ?? 2000),
-    timeoutMs: Number(config.timeoutMs ?? 30000),
     ...(typeof config.inputPricePerMillion === 'number'
       ? { inputPricePerMillion: config.inputPricePerMillion }
       : {}),
@@ -197,6 +202,26 @@ function providerSecret(record: AIProviderConfigRecord): string | undefined {
   }
   return undefined;
 }
+function providerConnectionFailure(error: unknown): string {
+  const details =
+    typeof error === 'object' && error !== null
+      ? (error as { statusCode?: unknown; responseBody?: unknown })
+      : {};
+  const status = typeof details.statusCode === 'number' ? ` (HTTP ${details.statusCode})` : '';
+  const responseMessage =
+    typeof details.responseBody === 'string' ? providerResponseMessage(details.responseBody) : undefined;
+  const message = responseMessage ?? (error instanceof Error ? error.message : undefined);
+  return `Provider connection test failed${status}${message ? `: ${message}` : '.'}`;
+}
+function providerResponseMessage(body: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: unknown }; message?: unknown };
+    const message = parsed.error?.message ?? parsed.message;
+    return typeof message === 'string' && message.trim() ? message.trim().slice(0, 500) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 function publicProvider(record: AIProviderConfigRecord) {
   const config = providerConfig(record);
   const secretStatus = getSessionProviderSecret(record.id)
@@ -210,6 +235,10 @@ function publicProvider(record: AIProviderConfigRecord) {
     ...config,
     endpointHost: new URL(providerEndpoint(config)).host,
     secretStatus,
+    runtimeMode:
+      record.provider === 'gemini'
+        ? 'Gemini model limits are discovered before testing and analysis.'
+        : 'Runtime capacity is managed by the configured provider.',
     encryptedPersistenceAvailable: Boolean(masterKeyFromEnvironment()),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
@@ -391,6 +420,7 @@ function redactSourceRaw<T extends { profile: unknown }>(source: T): T {
 export type RouteDependencies = {
   runMappingAI: typeof runMappingAI;
   testProviderConnection: typeof testProviderConnection;
+  resolveModelCapabilities: typeof resolveModelCapabilities;
 };
 
 export async function registerRoutes(
@@ -399,6 +429,128 @@ export async function registerRoutes(
 ) {
   const executeMappingAI = dependencies.runMappingAI ?? runMappingAI;
   const executeConnectionTest = dependencies.testProviderConnection ?? testProviderConnection;
+  const resolveCapabilities = dependencies.resolveModelCapabilities ?? resolveModelCapabilities;
+  const analysisTasks = new AIAnalysisTaskManager(async ({ task, signal }) => {
+    const workspace = getAdapter(task.adapterId);
+    if (!workspace) throw fail(404, 'Adapter no longer exists.');
+    const record = getAIProviderConfig(task.providerConfigId);
+    if (!record) throw fail(404, 'Provider configuration no longer exists.');
+    const config = providerConfig(record);
+    if (!config.privacyAcknowledged)
+      throw fail(409, 'Provider privacy warning has not been acknowledged.');
+    const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
+    const target = workspace.target as { schema_json?: string } | null;
+    if (!source?.profile || !target?.schema_json)
+      throw fail(409, 'AI suggestions require a profiled source and target schema.');
+    const storedExclusions = task.exclusions as {
+      excludedFields?: unknown;
+      excludedSamples?: unknown;
+    };
+    const excludedFields = Array.isArray(storedExclusions.excludedFields)
+      ? storedExclusions.excludedFields.filter((value): value is string => typeof value === 'string')
+      : undefined;
+    const excludedSamples =
+      storedExclusions.excludedSamples && typeof storedExclusions.excludedSamples === 'object'
+        ? (storedExclusions.excludedSamples as Record<string, number[]>)
+        : undefined;
+    const sourceFields = (source.profile as { fields: ProfileFieldForAI[] }).fields;
+    const targetFields = importJsonSchema(JSON.parse(target.schema_json)).fields;
+    const preview = preparePrivacyPreview({
+      config,
+      sourceFields,
+      targetFields,
+      ...(excludedFields ? { excludedFields } : {}),
+      ...(excludedSamples ? { excludedSamples } : {}),
+    });
+    if (preview.contextFingerprint !== task.previewFingerprint)
+      throw fail(409, 'Privacy Preview changed. Review and approve the current payload.');
+
+    // The key is deliberately resolved only at the attempt boundary; no task
+    // record or retry payload can contain it.
+    const secret = providerSecret(record);
+    if (!secret) throw fail(409, 'Provider key is not configured.');
+    const capabilities = await resolveCapabilities(config, secret, { signal });
+    const runtime = {
+      ...(capabilities.outputTokenLimit
+        ? { maxOutputTokens: capabilities.outputTokenLimit }
+        : {}),
+      abortSignal: signal,
+    };
+    const callId = createAICall({
+      projectId: workspace.project.id,
+      providerConfigId: record.id,
+      task: 'mapping_suggestions',
+      promptTemplateVersion: preview.promptTemplateVersion,
+      contextFingerprint: preview.contextFingerprint,
+      tokenEstimate: preview.estimatedInputTokens,
+      status: 'approved',
+      metadata: {
+        endpointHost: preview.endpointHost,
+        fieldCount: preview.fields.length,
+        excludedCount: preview.excluded.length,
+        rawValuesIncluded: false,
+      },
+    });
+    try {
+      const sourceNames = new Set(sourceFields.map((field) => field.name));
+      const targetNames = new Set(
+        targetFields.filter((field) => field.type !== 'object').map((field) => field.path),
+      );
+      const result = await executeMappingAI({
+        config,
+        secret,
+        preview,
+        sourceNames,
+        targetNames,
+        runtime,
+      });
+      const deterministic = suggestMappings(
+        (source.profile as { fields: MatchSourceField[] }).fields,
+        targetFields,
+        listMappingMemory(task.adapterId) as MappingMemory[],
+      );
+      const proposals = combineAIWithDeterministic(result.response, deterministic);
+      finishAICall(callId, {
+        status: 'received',
+        responseFingerprint: result.responseFingerprint,
+        metadata: {
+          endpointHost: preview.endpointHost,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          proposalCount: proposals.length,
+          clarificationCount: result.response.clarifications.length,
+          rawValuesIncluded: false,
+        },
+      });
+      return {
+        proposals,
+        clarifications: result.response.clarifications,
+        provenance: {
+          provider: config.provider,
+          model: config.model,
+          endpointHost: preview.endpointHost,
+          promptTemplateVersion: preview.promptTemplateVersion,
+          contextFingerprint: preview.contextFingerprint,
+          responseFingerprint: result.responseFingerprint,
+          timestamp: new Date().toISOString(),
+          user: 'usr_local',
+          acceptedProposalIds: [],
+          rejectedProposalIds: [],
+        },
+        usage: result.usage,
+      };
+    } catch (error) {
+      finishAICall(callId, {
+        status: 'failed',
+        metadata: {
+          endpointHost: preview.endpointHost,
+          rawValuesIncluded: false,
+          errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
+        },
+      });
+      throw error;
+    }
+  });
 
   app.post(
     '/api/v1/auth/login',
@@ -766,14 +918,14 @@ export async function registerRoutes(
           required: ['provider', 'model', 'privacyAcknowledged'],
           properties: {
             id: { type: 'string', maxLength: 100 },
-            provider: { enum: ['openai', 'anthropic', 'gemini', 'openai_compatible'] },
+            provider: {
+              enum: ['openai', 'anthropic', 'gemini', 'mistral', 'openai_compatible'],
+            },
             model: { type: 'string', minLength: 1, maxLength: 200 },
             endpoint: { type: 'string', maxLength: 500 },
             apiKey: { type: 'string', minLength: 1, maxLength: 10000 },
             organisationId: { type: 'string', maxLength: 200 },
             projectId: { type: 'string', maxLength: 200 },
-            maxTokens: { type: 'integer', minimum: 128, maximum: 32000 },
-            timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000 },
             inputPricePerMillion: { type: 'number', minimum: 0, maximum: 100000 },
             outputPricePerMillion: { type: 'number', minimum: 0, maximum: 100000 },
             privacyAcknowledged: { type: 'boolean' },
@@ -793,8 +945,6 @@ export async function registerRoutes(
         apiKey?: string;
         organisationId?: string;
         projectId?: string;
-        maxTokens?: number;
-        timeoutMs?: number;
         inputPricePerMillion?: number;
         outputPricePerMillion?: number;
         privacyAcknowledged: boolean;
@@ -830,8 +980,6 @@ export async function registerRoutes(
         config: {
           organisationId: body.organisationId,
           projectId: body.projectId,
-          maxTokens: body.maxTokens ?? 2000,
-          timeoutMs: body.timeoutMs ?? 30000,
           inputPricePerMillion: body.inputPricePerMillion,
           outputPricePerMillion: body.outputPricePerMillion,
           privacyAcknowledged: true,
@@ -881,9 +1029,17 @@ export async function registerRoutes(
       },
     });
     try {
+      const abortSignal = AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS);
+      const capabilities = await resolveCapabilities(providerConfig(record), secret, { signal: abortSignal });
       const result = await executeConnectionTest({
         config: providerConfig(record),
         secret,
+        runtime: {
+          ...(capabilities.outputTokenLimit
+            ? { maxOutputTokens: capabilities.outputTokenLimit }
+            : {}),
+          abortSignal,
+        },
       });
       finishAICall(callId, {
         status: 'received',
@@ -906,7 +1062,7 @@ export async function registerRoutes(
           errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
         },
       });
-      throw fail(502, 'Provider connection test failed. No project data was sent.');
+      throw expose(fail(502, providerConnectionFailure(error)));
     }
   });
   app.get('/api/v1/ai/calls', async () =>
@@ -1051,7 +1207,7 @@ export async function registerRoutes(
       };
     },
   );
-  app.post('/api/v1/adapters/:adapterId/suggestions/ai/run', aiRequestSchema, async (request) => {
+  app.post('/api/v1/adapters/:adapterId/suggestions/ai/run', aiRequestSchema, async (request, reply) => {
     const adapterId = (request.params as { adapterId: string }).adapterId;
     const body = request.body as {
       providerConfigId: string;
@@ -1066,8 +1222,8 @@ export async function registerRoutes(
     const record = getAIProviderConfig(body.providerConfigId);
     if (!record) throw fail(404, 'Provider configuration not found.');
     const config = providerConfig(record);
-    const secret = providerSecret(record);
-    if (!secret) throw fail(409, 'Provider key is not configured.');
+    if (!config.privacyAcknowledged)
+      throw fail(409, 'Provider privacy warning has not been acknowledged.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
     const target = workspace.target as { schema_json?: string } | null;
     if (!source?.profile || !target?.schema_json)
@@ -1083,74 +1239,49 @@ export async function registerRoutes(
     });
     if (preview.contextFingerprint !== body.previewFingerprint)
       throw fail(409, 'Privacy Preview changed. Review and approve the current payload.');
-    const callId = createAICall({
-      projectId: workspace.project.id,
+    const duplicate = findActiveAIAnalysisTask({
+      adapterId,
       providerConfigId: record.id,
-      task: 'mapping_suggestions',
-      promptTemplateVersion: preview.promptTemplateVersion,
-      contextFingerprint: preview.contextFingerprint,
-      tokenEstimate: preview.estimatedInputTokens + preview.estimatedOutputTokens,
-      ...(preview.estimatedCost === undefined ? {} : { costEstimate: preview.estimatedCost }),
-      status: 'approved',
-      metadata: {
-        endpointHost: preview.endpointHost,
-        fieldCount: preview.fields.length,
-        excludedCount: preview.excluded.length,
-        rawValuesIncluded: false,
-      },
+      previewFingerprint: preview.contextFingerprint,
     });
-    try {
-      const sourceNames = new Set(sourceFields.map((field) => field.name));
-      const targetNames = new Set(
-        targetFields.filter((field) => field.type !== 'object').map((field) => field.path),
-      );
-      const result = await executeMappingAI({ config, secret, preview, sourceNames, targetNames });
-      const deterministic = suggestMappings(
-        (source.profile as { fields: MatchSourceField[] }).fields,
-        targetFields,
-        listMappingMemory(adapterId) as MappingMemory[],
-      );
-      const proposals = combineAIWithDeterministic(result.response, deterministic);
-      finishAICall(callId, {
-        status: 'received',
-        responseFingerprint: result.responseFingerprint,
-        metadata: {
-          endpointHost: preview.endpointHost,
-          inputTokens: result.usage.inputTokens,
-          outputTokens: result.usage.outputTokens,
-          proposalCount: proposals.length,
-          clarificationCount: result.response.clarifications.length,
-          rawValuesIncluded: false,
-        },
-      });
-      return {
-        callId,
-        proposals,
-        clarifications: result.response.clarifications,
-        provenance: {
-          provider: config.provider,
-          model: config.model,
-          endpointHost: preview.endpointHost,
-          promptTemplateVersion: preview.promptTemplateVersion,
-          contextFingerprint: preview.contextFingerprint,
-          responseFingerprint: result.responseFingerprint,
-          timestamp: new Date().toISOString(),
-          user: 'usr_local',
-          acceptedProposalIds: [],
-          rejectedProposalIds: [],
-        },
-        usage: result.usage,
-      };
-    } catch (error) {
-      finishAICall(callId, {
-        status: 'failed',
-        metadata: {
-          endpointHost: preview.endpointHost,
-          errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
-        },
-      });
-      throw fail(502, 'Provider request failed. No fallback was attempted.');
-    }
+    if (duplicate) return reply.status(202).send({ taskId: duplicate.id, duplicate: true });
+    const task = createAIAnalysisTask({
+      adapterId,
+      providerConfigId: record.id,
+      previewFingerprint: preview.contextFingerprint,
+      exclusions: {
+        ...(body.excludedFields ? { excludedFields: body.excludedFields } : {}),
+        ...(body.excludedSamples ? { excludedSamples: body.excludedSamples } : {}),
+      },
+      traceId: request.id,
+      createdBy: actor(request).id,
+    });
+    analysisTasks.start(task.id);
+    return reply.status(202).send({ taskId: task.id });
+  });
+  app.get('/api/v1/ai/tasks/:taskId', async (request) => {
+    const task = getAIAnalysisTask((request.params as { taskId: string }).taskId);
+    if (!task) throw fail(404, 'AI analysis task not found.');
+    return {
+      id: task.id,
+      status: task.status,
+      stage: task.stage,
+      attemptCount: task.attemptCount,
+      retryAt: task.retryAt,
+      failure: task.failureCode
+        ? { code: task.failureCode, message: task.failureMessage ?? 'AI analysis failed.' }
+        : null,
+      result: task.status === 'completed' ? task.result : null,
+      traceId: task.traceId,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      completedAt: task.completedAt,
+    };
+  });
+  app.post('/api/v1/ai/tasks/:taskId/cancel', async (request) => {
+    const task = analysisTasks.cancel((request.params as { taskId: string }).taskId);
+    if (!task) throw fail(404, 'AI analysis task not found.');
+    return { id: task.id, status: task.status, stage: task.stage };
   });
   app.get('/api/v1/adapters/:adapterId/quality', async (request) => {
     const adapterId = (request.params as { adapterId: string }).adapterId;

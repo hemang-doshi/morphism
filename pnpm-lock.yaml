@@ -349,6 +349,9 @@ importers:
       '@ai-sdk/google':
         specifier: ^3.0.91
         version: 3.0.91(zod@4.4.3)
+      '@ai-sdk/mistral':
+        specifier: ^3.0.48
+        version: 3.0.48(zod@4.4.3)
       '@ai-sdk/openai':
         specifier: ^3.0.83
         version: 3.0.83(zod@4.4.3)
@@ -373,6 +376,16 @@ importers:
       zod:
         specifier: latest
         version: 4.4.3
+    devDependencies:
+      '@morphism/parsers':
+        specifier: workspace:*
+        version: link:../parsers
+      '@morphism/profiler':
+        specifier: workspace:*
+        version: link:../profiler
+      exceljs:
+        specifier: latest
+        version: 4.4.0
 
   packages/reconciliation:
     dependencies:
@@ -428,6 +441,12 @@ packages:
 
   '@ai-sdk/google@3.0.91':
     resolution: {integrity: sha512-d/ho+sDjArFjreE2002t9jE4LXX3wde97dN2HCLCX1l41gaJV3wf/c/19axjUNfIf/4uUq+nJmhBO0lW/dg3yw==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
+
+  '@ai-sdk/mistral@3.0.48':
+    resolution: {integrity: sha512-SOZMjV48dyAn1rsiZSN7emeO0KYKnr9/SqMFPpJYUddPcnLSjac9GGWVKn+LnSzD7Woh3lYbYbJWdbJOQ2U2sQ==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -5351,6 +5370,12 @@ snapshots:
       zod: 4.4.3
 
   '@ai-sdk/google@3.0.91(zod@4.4.3)':
+    dependencies:
+      '@ai-sdk/provider': 3.0.14
+      '@ai-sdk/provider-utils': 4.0.38(zod@4.4.3)
+      zod: 4.4.3
+
+  '@ai-sdk/mistral@3.0.48(zod@4.4.3)':
     dependencies:
       '@ai-sdk/provider': 3.0.14
       '@ai-sdk/provider-utils': 4.0.38(zod@4.4.3)

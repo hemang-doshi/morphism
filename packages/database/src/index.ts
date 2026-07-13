@@ -32,6 +32,7 @@ export function openDatabase() {
 export * from './repositories.js';
 export {
   adapters,
+  aiAnalysisTasks,
   aiCalls,
   aiProviderConfigs,
   approvals,

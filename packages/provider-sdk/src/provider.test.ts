@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { createMistral } from '@ai-sdk/mistral';
 import { MockLanguageModelV3 } from 'ai/test';
 import {
   aiResponseSchema,
   assertSafeCustomEndpoint,
+  clearModelCapabilityCache,
+  combineAIWithDeterministic,
+  createProviderModel,
+  materializeMappingRecipeResponse,
   preparePrivacyPreview,
+  providerEndpoint,
+  ProviderCapabilityError,
+  resolveModelCapabilities,
   runMappingAI,
   testProviderConnection,
   validateAIResponse,
@@ -15,8 +23,6 @@ const config: ProviderConfig = {
   id: 'cfg_test',
   provider: 'openai',
   model: 'mock',
-  maxTokens: 500,
-  timeoutMs: 2000,
   privacyAcknowledged: true,
   retentionWarning: 'Mock provider retains nothing.',
 };
@@ -32,6 +38,115 @@ const source = {
   neverShareable: false,
 };
 describe('BYOK provider control plane', () => {
+  it('uses the official Mistral API endpoint', () => {
+    expect(
+      providerEndpoint({
+        ...config,
+        provider: 'mistral' as ProviderConfig['provider'],
+        model: 'mistral-large-latest',
+      }),
+    ).toBe('https://api.mistral.ai/v1');
+  });
+
+  it('creates a native Mistral language model', async () => {
+    const model = await createProviderModel(
+      {
+        ...config,
+        provider: 'mistral' as ProviderConfig['provider'],
+        model: 'mistral-large-latest',
+      },
+      'test-key',
+    );
+
+    expect(typeof model).toBe('object');
+    const nativeModel = model as {
+      provider: string;
+      modelId: string;
+      specificationVersion: string;
+    };
+    expect(nativeModel.provider).toBe('mistral.chat');
+    expect(nativeModel.modelId).toBe('mistral-large-latest');
+    expect(nativeModel.specificationVersion).toBe('v3');
+  });
+
+  it('enforces the mapping response schema for native Mistral requests', async () => {
+    let requestBody: Record<string, unknown> | undefined;
+    const payload = {
+      proposals: [
+        {
+          id: 'ai_sku',
+          target: 'product.sku',
+          intent: 'direct',
+          sources: [{ field: 'sku', role: 'primary', semantic: 'catalogue SKU' }],
+          operation: 'none',
+          arithmeticOperator: 'none',
+          dateFormats: [],
+          modelConfidence: 0.9,
+          evidence: ['name and type'],
+          assumptions: [],
+          risks: [],
+        },
+      ],
+      clarifications: [],
+    };
+    const model = createMistral({
+      apiKey: 'mock',
+      fetch: async (_input, init) => {
+        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            id: 'mistral-response',
+            object: 'chat.completion',
+            created: 1,
+            model: 'mistral-large-latest',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: JSON.stringify(payload) },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    })('mistral-large-latest');
+    const mistralConfig = { ...config, provider: 'mistral' as const, model: 'mistral-large-latest' };
+    const preview = preparePrivacyPreview({
+      config: mistralConfig,
+      sourceFields: [source],
+      targetFields: [{ path: 'product.sku', type: 'string', required: true, nullable: false }],
+    });
+
+    await expect(
+      runMappingAI({
+        config: mistralConfig,
+        secret: 'mock',
+        preview,
+        sourceNames: new Set(['sku']),
+        targetNames: new Set(['product.sku']),
+        model,
+      }),
+    ).resolves.toMatchObject({
+      response: {
+        proposals: [
+          {
+            target: 'product.sku',
+            sources: ['sku'],
+            transform: { op: 'identity', input: { op: 'field', name: 'sku' } },
+          },
+        ],
+      },
+    });
+    expect(requestBody).toMatchObject({
+      response_format: {
+        type: 'json_schema',
+        json_schema: { strict: true },
+      },
+    });
+  });
+
   it('builds an exact minimized preview and excludes secrets and never-shareable fields', () => {
     const preview = preparePrivacyPreview({
       config,
@@ -103,8 +218,11 @@ describe('BYOK provider control plane', () => {
         {
           id: 'ai_sku',
           target: 'product.sku',
-          sources: ['sku'],
-          transform: { op: 'trim', input: { op: 'field', name: 'sku' } },
+          intent: 'normalize_text',
+          sources: [{ field: 'sku', role: 'primary', semantic: 'catalogue SKU' }],
+          operation: 'trim',
+          arithmeticOperator: 'none',
+          dateFormats: [],
           modelConfidence: 0.9,
           evidence: ['name and type'],
           assumptions: [],
@@ -137,8 +255,108 @@ describe('BYOK provider control plane', () => {
       targetNames: new Set(['product.sku']),
       model,
     });
-    expect(result.response).toEqual(payload);
+    expect(result.response).toEqual({
+      proposals: [
+        {
+          id: 'ai_sku',
+          target: 'product.sku',
+          sources: ['sku'],
+          transform: { op: 'trim', input: { op: 'field', name: 'sku' } },
+          modelConfidence: 0.9,
+          evidence: ['name and type'],
+          assumptions: [],
+          risks: [],
+        },
+      ],
+      clarifications: [],
+    });
     expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 20 });
+  });
+
+  it.each<ProviderConfig['provider']>([
+    'openai',
+    'anthropic',
+    'gemini',
+    'mistral',
+    'openai_compatible',
+  ])('uses the same shallow semantic recipe contract for %s', async (provider) => {
+    const recipe = {
+      proposals: [
+        {
+          id: 'ai_sku',
+          target: 'product.sku',
+          intent: 'normalize_text',
+          sources: [{ field: 'sku', role: 'primary', semantic: 'catalogue SKU' }],
+          operation: 'trim',
+          arithmeticOperator: 'none',
+          dateFormats: [],
+          modelConfidence: 0.9,
+          evidence: ['name and type'],
+          assumptions: [],
+          risks: [],
+        },
+      ],
+      clarifications: [],
+    };
+    let providerOptions: unknown;
+    const model = new MockLanguageModelV3({
+      doGenerate: async (options) => {
+        providerOptions = options.providerOptions;
+        return {
+          finishReason: { unified: 'stop' as const, raw: 'stop' },
+          usage: {
+            inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 20, text: 20, reasoning: 0 },
+          },
+          content: [{ type: 'text', text: JSON.stringify(recipe) }],
+          warnings: [],
+        };
+      },
+    });
+    const providerConfig: ProviderConfig = {
+      ...config,
+      provider,
+      model: provider === 'gemini' ? 'gemini-3.5-flash' : 'mock',
+      ...(provider === 'openai_compatible'
+        ? { endpoint: 'http://localhost:11434/v1', customEndpointAcknowledged: true }
+        : {}),
+    };
+    const preview = preparePrivacyPreview({
+      config: providerConfig,
+      sourceFields: [source],
+      targetFields: [{ path: 'product.sku', type: 'string', required: true, nullable: false }],
+    });
+
+    await expect(
+      runMappingAI({
+        config: providerConfig,
+        secret: 'mock',
+        preview,
+        sourceNames: new Set(['sku']),
+        targetNames: new Set(['product.sku']),
+        model,
+      }),
+    ).resolves.toMatchObject({
+      response: {
+        proposals: [
+          {
+            target: 'product.sku',
+            sources: ['sku'],
+            transform: { op: 'trim', input: { op: 'field', name: 'sku' } },
+          },
+        ],
+      },
+    });
+    if (provider === 'openai')
+      expect(providerOptions).toMatchObject({ openai: { strictJsonSchema: true } });
+    if (provider === 'anthropic')
+      expect(providerOptions).toMatchObject({
+        anthropic: { structuredOutputMode: 'outputFormat' },
+      });
+    if (provider === 'gemini')
+      expect(providerOptions).toMatchObject({ google: { structuredOutputs: true } });
+    if (provider === 'mistral')
+      expect(providerOptions).toMatchObject({ mistral: { strictJsonSchema: true } });
   });
   it('blocks unsafe custom endpoints before any provider request', async () => {
     await expect(assertSafeCustomEndpoint('file:///etc/passwd')).rejects.toThrow(/HTTP/);
@@ -147,7 +365,7 @@ describe('BYOK provider control plane', () => {
     );
     await expect(assertSafeCustomEndpoint('http://localhost:11434/v1')).resolves.toBeUndefined();
   });
-  it('uses a fixed structured ping for explicit connection tests', async () => {
+  it('uses a structured ping without imposing a fixed output budget', async () => {
     const model = new MockLanguageModelV3({
       doGenerate: async () => ({
         finishReason: { unified: 'stop' as const, raw: 'stop' },
@@ -188,20 +406,379 @@ describe('BYOK provider control plane', () => {
           { headers: { 'content-type': 'application/json' } },
         );
       },
-    })('gemini-2.5-flash');
+    })('gemini-3.5-flash');
 
-    await expect(testProviderConnection({ config: { ...config, provider: 'gemini' }, secret: 'mock', model })).resolves.toEqual({
-      ok: true,
-      inputTokens: 4,
-      outputTokens: 3,
-    });
+    await expect(
+      testProviderConnection({
+        config: { ...config, provider: 'gemini', model: 'gemini-3.5-flash' },
+        secret: 'mock',
+        model,
+      }),
+    ).resolves.toEqual({ ok: true, inputTokens: 4, outputTokens: 3 });
     expect(requestBody).toMatchObject({
       generationConfig: {
         responseSchema: {
           properties: { connected: { type: 'boolean' } },
         },
-        thinkingConfig: { thinkingBudget: 0 },
+        thinkingConfig: { thinkingLevel: 'minimal' },
       },
     });
+    expect(JSON.stringify(requestBody)).not.toContain('"transform"');
+  });
+
+  it('uses a shallow native Gemini schema and materializes its mapping intent safely', async () => {
+    let requestBody: Record<string, unknown> | undefined;
+    const payload = {
+      proposals: [
+        {
+          id: 'ai_sku',
+          target: 'product.sku',
+          intent: 'normalize_text',
+          sources: [{ field: 'sku', role: 'primary', semantic: 'catalogue SKU' }],
+          operation: 'trim',
+          arithmeticOperator: 'none',
+          dateFormats: [],
+          modelConfidence: 0.9,
+          evidence: ['name and type'],
+          assumptions: [],
+          risks: [],
+        },
+      ],
+      clarifications: [],
+    };
+    const model = createGoogleGenerativeAI({
+      apiKey: 'mock',
+      fetch: async (_input, init) => {
+        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: { role: 'model', parts: [{ text: JSON.stringify(payload) }] },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 10,
+              candidatesTokenCount: 5,
+              totalTokenCount: 15,
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    })('gemini-3.5-flash');
+    const preview = preparePrivacyPreview({
+      config: { ...config, provider: 'gemini', model: 'gemini-3.5-flash' },
+      sourceFields: [source],
+      targetFields: [{ path: 'product.sku', type: 'string', required: true, nullable: false }],
+    });
+
+    await expect(
+      runMappingAI({
+        config: { ...config, provider: 'gemini', model: 'gemini-3.5-flash' },
+        secret: 'mock',
+        preview,
+        sourceNames: new Set(['sku']),
+        targetNames: new Set(['product.sku']),
+        model,
+        runtime: { maxOutputTokens: 65_536 },
+      }),
+    ).resolves.toMatchObject({
+      response: {
+        proposals: [
+          {
+            id: 'ai_sku',
+            target: 'product.sku',
+            sources: ['sku'],
+            transform: { op: 'trim', input: { op: 'field', name: 'sku' } },
+          },
+        ],
+        clarifications: [],
+      },
+    });
+    expect(requestBody).toMatchObject({
+      generationConfig: {
+        maxOutputTokens: 65_536,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          properties: {
+            proposals: {
+              items: {
+                properties: {
+                  sources: { type: 'array' },
+                  intent: { type: 'string' },
+                  operation: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        thinkingConfig: { thinkingLevel: 'minimal' },
+      },
+    });
+  });
+
+  it('discovers Gemini model limits once without retaining the provider key', async () => {
+    clearModelCapabilityCache();
+    let calls = 0;
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      expect(String(input)).toContain('/v1beta/models/gemini-3.5-flash');
+      expect(init?.headers).toEqual({ 'x-goog-api-key': 'secret-that-must-not-be-cached' });
+      return new Response(
+        JSON.stringify({ inputTokenLimit: 1_048_576, outputTokenLimit: 65_536 }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    };
+    const gemini = { ...config, provider: 'gemini' as const, model: 'gemini-3.5-flash' };
+
+    await expect(
+      resolveModelCapabilities(gemini, 'secret-that-must-not-be-cached', { fetch }),
+    ).resolves.toMatchObject({
+      inputTokenLimit: 1_048_576,
+      outputTokenLimit: 65_536,
+      source: 'provider',
+    });
+    await resolveModelCapabilities(gemini, 'a-different-secret', { fetch });
+    expect(calls).toBe(1);
+  });
+
+  it('surfaces an invalid Gemini model safely', async () => {
+    clearModelCapabilityCache();
+    await expect(
+      resolveModelCapabilities(
+        { ...config, provider: 'gemini', model: 'retired-model' },
+        'secret-that-must-not-appear',
+        {
+          fetch: async () =>
+            new Response(JSON.stringify({ error: { message: 'model not found' } }), {
+              status: 404,
+              headers: { 'content-type': 'application/json' },
+            }),
+        },
+      ),
+    ).rejects.toThrow(ProviderCapabilityError);
+    try {
+      await resolveModelCapabilities(
+        { ...config, provider: 'gemini', model: 'retired-model' },
+        'secret-that-must-not-appear',
+        { fetch: async () => new Response(null, { status: 404 }) },
+      );
+      throw new Error('expected a provider capability failure');
+    } catch (error) {
+      expect(String(error)).not.toContain('secret-that-must-not-appear');
+    }
+  });
+
+  it('turns unsafe Gemini recipes into clarifications instead of transforms', () => {
+    const result = materializeMappingRecipeResponse(
+      {
+        proposals: [
+          {
+            id: 'unsafe',
+            target: 'product.sku',
+            intent: 'arithmetic',
+            sources: [{ field: 'missing', role: 'primary', semantic: 'not approved' }],
+            operation: 'none',
+            arithmeticOperator: 'divide',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+        ],
+        clarifications: [],
+      },
+      new Set(['sku']),
+      new Set(['product.sku']),
+    );
+
+    expect(result.proposals).toEqual([]);
+    expect(result.clarifications[0]?.question).toMatch(/not in the approved preview/i);
+  });
+
+  it('materializes only direct, text, cast, date, arithmetic, and unambiguous currency recipes', () => {
+    const result = materializeMappingRecipeResponse(
+      {
+        proposals: [
+          {
+            id: 'direct',
+            target: 'product.sku',
+            intent: 'direct',
+            sources: [{ field: 'sku', role: 'primary', semantic: 'catalogue identifier' }],
+            operation: 'none',
+            arithmeticOperator: 'none',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'normalize',
+            target: 'product.name',
+            intent: 'normalize_text',
+            sources: [{ field: 'name_raw', role: 'primary', semantic: 'display name' }],
+            operation: 'trim',
+            arithmeticOperator: 'none',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'cast',
+            target: 'product.quantity',
+            intent: 'cast',
+            sources: [{ field: 'quantity_text', role: 'primary', semantic: 'quantity number' }],
+            operation: 'cast_integer',
+            arithmeticOperator: 'none',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'date',
+            target: 'shipment.deliveryDate',
+            intent: 'parse_date',
+            sources: [{ field: 'delivery_on', role: 'primary', semantic: 'delivery date' }],
+            operation: 'none',
+            arithmeticOperator: 'none',
+            dateFormats: ['YYYY-MM-DD'],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'arithmetic',
+            target: 'invoice.total',
+            intent: 'arithmetic',
+            sources: [
+              { field: 'subtotal', role: 'primary', semantic: 'pre-tax total' },
+              { field: 'tax', role: 'component', semantic: 'tax amount' },
+            ],
+            operation: 'none',
+            arithmeticOperator: 'add',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'net',
+            target: 'invoice.netAmount',
+            intent: 'currency_amount',
+            sources: [{ field: 'NET_AMT', role: 'primary', semantic: 'net amount before tax' }],
+            operation: 'none',
+            arithmeticOperator: 'none',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'missing-tax',
+            target: 'invoice.total',
+            intent: 'arithmetic',
+            sources: [
+              { field: 'subtotal', role: 'primary', semantic: 'pre-tax total' },
+              { field: 'tax', role: 'tax', semantic: 'tax amount' },
+            ],
+            operation: 'none',
+            arithmeticOperator: 'add',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+          {
+            id: 'gross-for-net',
+            target: 'invoice.netAmount',
+            intent: 'currency_amount',
+            sources: [{ field: 'AMT', role: 'primary', semantic: 'gross amount including tax' }],
+            operation: 'none',
+            arithmeticOperator: 'none',
+            dateFormats: [],
+            modelConfidence: 0.9,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+        ],
+        clarifications: [],
+      },
+      new Set(['sku', 'name_raw', 'quantity_text', 'delivery_on', 'subtotal', 'tax', 'NET_AMT', 'AMT']),
+      new Set([
+        'product.sku',
+        'product.name',
+        'product.quantity',
+        'shipment.deliveryDate',
+        'invoice.total',
+        'invoice.netAmount',
+      ]),
+    );
+
+    expect(result.proposals.map((proposal) => (proposal.transform as { op: string }).op)).toEqual([
+      'identity',
+      'trim',
+      'cast',
+      'parse_date',
+      'arithmetic',
+      'identity',
+    ]);
+    expect(result.clarifications.map((item) => item.id)).toEqual([
+      'clarify_missing-tax',
+      'clarify_gross-for-net',
+    ]);
+  });
+
+  it('flags disagreement with deterministic evidence for human review', () => {
+    const combined = combineAIWithDeterministic(
+      {
+        proposals: [
+          {
+            id: 'ai_choice',
+            target: 'product.sku',
+            sources: ['supplier_code'],
+            transform: { op: 'identity', input: { op: 'field', name: 'supplier_code' } },
+            modelConfidence: 0.95,
+            evidence: [],
+            assumptions: [],
+            risks: [],
+          },
+        ],
+        clarifications: [],
+      },
+      [
+        {
+          id: 'det_choice',
+          target: 'product.sku',
+          sources: ['sku'],
+          transform: { op: 'identity', input: { op: 'field', name: 'sku' } },
+          mappingType: 'direct',
+          deterministicScore: 0.99,
+          combinedConfidence: 0.99,
+          confidenceState: 'safe',
+          evidence: [],
+          assumptions: [],
+          risks: [],
+          requiresApproval: true,
+          reversible: 'full',
+          lossy: false,
+        },
+      ],
+    );
+
+    expect(combined[0]).toMatchObject({ status: 'needs_clarification' });
+    expect(combined[0]?.suggestion.risks[0]).toMatch(/disagrees/i);
   });
 });

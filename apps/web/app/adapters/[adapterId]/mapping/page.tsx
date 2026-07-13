@@ -5,6 +5,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { api, type Adapter, type Project, type Source, type TargetField } from '../../../lib/api';
 import { WorkspaceNav } from '../../../workspace-nav';
+import { startAIAnalysisPolling } from './ai-task-polling';
 
 type MappingStatus =
   | 'unmapped'
@@ -96,11 +97,23 @@ type PrivacyPreview = {
   rawValuesIncluded: false;
 };
 type AIResult = {
-  callId: string;
   proposals: Mapping[];
   clarifications: Array<{ id: string; question: string; targets: string[]; sources: string[] }>;
   provenance: Record<string, unknown>;
   usage: { inputTokens: number; outputTokens: number };
+};
+type AIAnalysisTask = {
+  id: string;
+  status: 'queued' | 'preparing_context' | 'analyzing' | 'retrying' | 'completed' | 'failed' | 'cancelled';
+  stage: string;
+  attemptCount: number;
+  retryAt: string | null;
+  failure: { code: string; message: string } | null;
+  result: AIResult | null;
+  traceId: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 };
 
 export default function MappingStudio({ params }: { params: Promise<{ adapterId: string }> }) {
@@ -122,10 +135,13 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
   const [providers, setProviders] = useState<AIProvider[]>([]);
   const [providerConfigId, setProviderConfigId] = useState('');
   const [privacyPreview, setPrivacyPreview] = useState<PrivacyPreview | null>(null);
+  const [privacyPreviewOpen, setPrivacyPreviewOpen] = useState(false);
   const [excludedFields, setExcludedFields] = useState<string[]>([]);
   const [excludedSamples, setExcludedSamples] = useState<Record<string, number[]>>({});
   const [previewStale, setPreviewStale] = useState(false);
   const [aiResult, setAIResult] = useState<AIResult | null>(null);
+  const [aiTask, setAITask] = useState<AIAnalysisTask | null>(null);
+  const [elapsedNow, setElapsedNow] = useState(() => Date.now());
   const sourceScroll = useRef<HTMLDivElement>(null);
   const targetScroll = useRef<HTMLDivElement>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -148,6 +164,32 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
       })
       .catch(() => setProviders([]));
   }, []);
+  const aiTaskActive = Boolean(
+    aiTask && ['queued', 'preparing_context', 'analyzing', 'retrying'].includes(aiTask.status),
+  );
+  useEffect(() => {
+    if (!aiTask || !aiTaskActive) return;
+    const taskId = aiTask.id;
+    return startAIAnalysisPolling({
+      load: () => api<AIAnalysisTask>(`/api/v1/ai/tasks/${taskId}`),
+      isActive: (task) =>
+        ['queued', 'preparing_context', 'analyzing', 'retrying'].includes(task.status),
+      onUpdate: (next) => {
+        setAITask(next);
+        if (next.status === 'completed' && next.result) setAIResult(next.result);
+        if (next.status === 'failed' && next.failure) setError(next.failure.message);
+        if (next.status === 'cancelled') setError('AI analysis was cancelled.');
+      },
+      onError: (reason) =>
+        setError(reason instanceof Error ? reason.message : 'AI analysis status could not be loaded.'),
+    });
+  }, [aiTask?.id, aiTaskActive]);
+  useEffect(() => {
+    if (!aiTaskActive) return;
+    setElapsedNow(Date.now());
+    const interval = window.setInterval(() => setElapsedNow(Date.now()), 250);
+    return () => window.clearInterval(interval);
+  }, [aiTaskActive]);
   const source = data?.sources.find((item) => item.status === 'ready' && item.profile);
   const sourceFields = useMemo(
     () =>
@@ -304,8 +346,10 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
         },
       );
       setPrivacyPreview(result.preview);
+      setPrivacyPreviewOpen(true);
       setPreviewStale(false);
       setAIResult(null);
+      setAITask(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Privacy Preview failed.');
     } finally {
@@ -330,11 +374,11 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
     setPreviewStale(true);
   }
   async function runAI() {
-    if (!privacyPreview || previewStale) return;
-    setBusy('Waiting for configured provider…');
+    if (!privacyPreview || previewStale || aiTaskActive) return;
+    setBusy('Submitting AI analysis…');
     setError('');
     try {
-      const result = await api<AIResult>(`/api/v1/adapters/${adapterId}/suggestions/ai/run`, {
+      const result = await api<{ taskId: string }>(`/api/v1/adapters/${adapterId}/suggestions/ai/run`, {
         method: 'POST',
         body: JSON.stringify({
           providerConfigId,
@@ -343,11 +387,37 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
           excludedSamples,
         }),
       });
-      setAIResult(result);
+      setAITask({
+        id: result.taskId,
+        status: 'queued',
+        stage: 'queued',
+        attemptCount: 0,
+        retryAt: null,
+        failure: null,
+        result: null,
+        traceId: '',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+      });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Provider request failed.');
     } finally {
       setBusy('');
+    }
+  }
+  async function cancelAI() {
+    if (!aiTaskActive || !aiTask) return;
+    try {
+      const result = await api<{ id: string; status: AIAnalysisTask['status']; stage: string }>(
+        `/api/v1/ai/tasks/${aiTask.id}/cancel`,
+        { method: 'POST' },
+      );
+      setAITask((current) =>
+        current ? { ...current, status: result.status, stage: result.stage } : current,
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'AI analysis could not be cancelled.');
     }
   }
   function addAIProposals() {
@@ -377,6 +447,7 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
     });
     setPrivacyPreview(null);
     setAIResult(null);
+    setAITask(null);
   }
   function createManual() {
     if (!selectedTarget || !selectedSources.length) return;
@@ -505,20 +576,48 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                   ↷ Redo
                 </button>
                 <span>{savedAt ? `Saved ${savedAt}` : 'Draft saved locally'}</span>
+                {busy && (
+                  <span className="mapping-operation" role="status" aria-live="polite">
+                    <i aria-hidden="true" /> {busy}
+                  </span>
+                )}
+                {aiTask && (
+                  <span className="ai-task-status" role="status" aria-live="polite">
+                    {aiTaskActive && <i aria-hidden="true" />}
+                    {analysisTaskLabel(aiTask.status)} · {formatElapsed(aiTask.createdAt, elapsedNow)} · attempt{' '}
+                    {Math.max(aiTask.attemptCount, 1)}
+                  </span>
+                )}
                 <button
                   className="button primary"
                   onClick={() => void generate()}
                   disabled={Boolean(busy)}
                 >
-                  {busy || 'Run deterministic matcher'}
+                  {busy ? (
+                    <>
+                      <i className="button-spinner" aria-hidden="true" /> {busy}
+                    </>
+                  ) : (
+                    'Run deterministic matcher'
+                  )}
                 </button>
                 {providers.length ? (
                   <button
                     className="button ai-button"
-                    onClick={() => void reviewAIContext()}
+                    onClick={() => {
+                      if (aiTaskActive && privacyPreview) setPrivacyPreviewOpen(true);
+                      else void reviewAIContext();
+                    }}
                     disabled={Boolean(busy)}
                   >
-                    ✦ Improve with AI
+                    {busy || aiTaskActive ? (
+                      <>
+                        <i className="button-spinner" aria-hidden="true" />{' '}
+                        {busy || 'View AI progress'}
+                      </>
+                    ) : (
+                      '✦ Improve with AI'
+                    )}
                   </button>
                 ) : (
                   <a className="button secondary" href="/settings">
@@ -926,7 +1025,7 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                 </section>
               </div>
             </details>
-            {privacyPreview && (
+            {privacyPreview && privacyPreviewOpen && (
               <div className="modal-backdrop privacy-backdrop" role="presentation">
                 <section
                   className="modal privacy-preview-modal"
@@ -947,8 +1046,7 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                       className="modal-close"
                       aria-label="Close Privacy Preview"
                       onClick={() => {
-                        setPrivacyPreview(null);
-                        setAIResult(null);
+                        setPrivacyPreviewOpen(false);
                       }}
                     >
                       ×
@@ -977,8 +1075,8 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                         <dd>~{privacyPreview.estimatedInputTokens.toLocaleString()} tokens</dd>
                       </div>
                       <div>
-                        <dt>Output cap</dt>
-                        <dd>{privacyPreview.estimatedOutputTokens.toLocaleString()} tokens</dd>
+                        <dt>Runtime</dt>
+                        <dd>Managed automatically</dd>
                       </div>
                       <div>
                         <dt>Cost estimate</dt>
@@ -994,7 +1092,41 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                     <strong>Provider retention warning</strong>
                     <span>{privacyPreview.retentionWarning}</span>
                   </div>
-                  {!aiResult ? (
+                  {aiTask && !aiResult ? (
+                    <section className={`ai-task-panel ${aiTask.status}`}>
+                      <div>
+                        <p className="eyebrow">AI analysis task</p>
+                        <h3 className="ai-task-heading">
+                          {aiTaskActive && <i className="button-spinner" aria-hidden="true" />}
+                          {analysisTaskLabel(aiTask.status)}
+                        </h3>
+                        <p>
+                          {formatElapsed(aiTask.createdAt, elapsedNow)} elapsed · attempt{' '}
+                          {Math.max(aiTask.attemptCount, 1)} of 3
+                          {aiTask.retryAt ? ` · retrying after ${new Date(aiTask.retryAt).toLocaleTimeString()}` : ''}
+                        </p>
+                        {aiTaskActive && (
+                          <p className="ai-task-detail">
+                            {privacyPreview.provider} · {privacyPreview.model} is comparing{' '}
+                            {privacyPreview.fields.length} approved source fields with{' '}
+                            {privacyPreview.targetFields.length} target fields. The status refreshes automatically.
+                          </p>
+                        )}
+                        {aiTask.failure && <MessageResponse>{aiTask.failure.message}</MessageResponse>}
+                      </div>
+                      <div className="ai-task-actions">
+                        {aiTaskActive ? (
+                          <button className="button secondary" onClick={() => void cancelAI()}>
+                            Cancel analysis
+                          </button>
+                        ) : (
+                          <button className="button primary" onClick={() => void runAI()}>
+                            Run analysis again
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  ) : !aiResult ? (
                     <>
                       <div className="preview-columns">
                         <section>
@@ -1084,7 +1216,13 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
                           <p className="eyebrow">Provider response validated</p>
                           <h3>{aiResult.proposals.length} proposals require review</h3>
                         </div>
-                        <span>Nothing has changed in your draft.</span>
+                        <span>
+                          {aiTask?.completedAt
+                            ? `Validated in ${formatElapsed(aiTask.createdAt, new Date(aiTask.completedAt).getTime())} · `
+                            : ''}
+                          {aiResult.usage.inputTokens.toLocaleString()} input ·{' '}
+                          {aiResult.usage.outputTokens.toLocaleString()} output tokens · Nothing has changed in your draft.
+                        </span>
                       </header>
                       {aiResult.clarifications.length > 0 && (
                         <div className="ai-clarifications">
@@ -1139,4 +1277,22 @@ export default function MappingStudio({ params }: { params: Promise<{ adapterId:
 
 function summary(transform: TransformNode): string {
   return typeof transform.op === 'string' ? transform.op : 'identity';
+}
+
+function analysisTaskLabel(status: AIAnalysisTask['status']): string {
+  return {
+    queued: 'Queued for analysis',
+    preparing_context: 'Preparing approved context',
+    analyzing: 'Analyzing semantic mappings',
+    retrying: 'Retrying provider request',
+    completed: 'Analysis complete',
+    failed: 'Analysis failed',
+    cancelled: 'Analysis cancelled',
+  }[status];
+}
+
+function formatElapsed(createdAt: string, currentTime = Date.now()): string {
+  const seconds = Math.max(0, Math.floor((currentTime - new Date(createdAt).getTime()) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }

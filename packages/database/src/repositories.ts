@@ -56,6 +56,33 @@ export type AIProviderConfigRecord = {
   createdAt: string;
   updatedAt: string;
 };
+export type AIAnalysisTaskStatus =
+  | 'queued'
+  | 'preparing_context'
+  | 'analyzing'
+  | 'retrying'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+export type AIAnalysisTaskRecord = {
+  id: string;
+  adapterId: string;
+  providerConfigId: string;
+  previewFingerprint: string;
+  exclusions: Record<string, unknown>;
+  status: AIAnalysisTaskStatus;
+  stage: string;
+  attemptCount: number;
+  retryAt: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+  result: unknown | null;
+  traceId: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
 export type WorkspaceRole = 'owner' | 'admin' | 'mapper' | 'reviewer' | 'operator' | 'viewer';
 export type WorkspaceActor = {
   id: string;
@@ -499,6 +526,7 @@ export function createSupportBundle(actorId = 'usr_local'): Record<string, unkno
           'MORPHISM_OPENAI_API_KEY',
           'MORPHISM_ANTHROPIC_API_KEY',
           'MORPHISM_GEMINI_API_KEY',
+          'MORPHISM_MISTRAL_API_KEY',
           'MORPHISM_COMPATIBLE_API_KEY',
         ].filter((name) => Boolean(process.env[name])),
       },
@@ -813,6 +841,25 @@ const mapProvider = (row: Record<string, unknown>): AIProviderConfigRecord => ({
   createdAt: String(row.created_at),
   updatedAt: String(row.updated_at),
 });
+const mapAIAnalysisTask = (row: Record<string, unknown>): AIAnalysisTaskRecord => ({
+  id: String(row.id),
+  adapterId: String(row.adapter_id),
+  providerConfigId: String(row.provider_config_id),
+  previewFingerprint: String(row.preview_fingerprint),
+  exclusions: JSON.parse(String(row.exclusions_json)) as Record<string, unknown>,
+  status: String(row.status) as AIAnalysisTaskStatus,
+  stage: String(row.stage),
+  attemptCount: Number(row.attempt_count),
+  retryAt: row.retry_at === null ? null : String(row.retry_at),
+  failureCode: row.failure_code === null ? null : String(row.failure_code),
+  failureMessage: row.failure_message === null ? null : String(row.failure_message),
+  result: row.result_json === null ? null : JSON.parse(String(row.result_json)),
+  traceId: String(row.trace_id),
+  createdBy: String(row.created_by),
+  createdAt: String(row.created_at),
+  updatedAt: String(row.updated_at),
+  completedAt: row.completed_at === null ? null : String(row.completed_at),
+});
 export function saveAIProviderConfig(input: {
   id?: string;
   provider: string;
@@ -901,6 +948,181 @@ export function deleteAIProviderConfig(configId: string): boolean {
     if (result.changes)
       appendAuditWith(sqlite, 'provider_config.deleted', 'ai_provider_config', configId, {});
     return Boolean(result.changes);
+  } finally {
+    sqlite.close();
+  }
+}
+export function createAIAnalysisTask(input: {
+  adapterId: string;
+  providerConfigId: string;
+  previewFingerprint: string;
+  exclusions: Record<string, unknown>;
+  traceId: string;
+  createdBy?: string;
+}): AIAnalysisTaskRecord {
+  const { sqlite } = openDatabase();
+  const taskId = id('aitask');
+  const timestamp = now();
+  try {
+    sqlite
+      .prepare(
+        "INSERT INTO ai_analysis_tasks(id,adapter_id,provider_config_id,preview_fingerprint,exclusions_json,status,stage,attempt_count,trace_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,'queued','queued',0,?,?,?,?)",
+      )
+      .run(
+        taskId,
+        input.adapterId,
+        input.providerConfigId,
+        input.previewFingerprint,
+        json(input.exclusions),
+        input.traceId,
+        input.createdBy ?? 'usr_local',
+        timestamp,
+        timestamp,
+      );
+    appendAuditWith(sqlite, 'ai_analysis.queued', 'ai_analysis_task', taskId, {
+      adapterId: input.adapterId,
+      providerConfigId: input.providerConfigId,
+      contextFingerprint: input.previewFingerprint,
+      traceId: input.traceId,
+    }, input.createdBy ?? 'usr_local');
+    return mapAIAnalysisTask(
+      sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as Record<string, unknown>,
+    );
+  } finally {
+    sqlite.close();
+  }
+}
+export function getAIAnalysisTask(taskId: string): AIAnalysisTaskRecord | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapAIAnalysisTask(row) : undefined;
+  } finally {
+    sqlite.close();
+  }
+}
+export function findActiveAIAnalysisTask(input: {
+  adapterId: string;
+  providerConfigId: string;
+  previewFingerprint: string;
+}): AIAnalysisTaskRecord | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const row = sqlite
+      .prepare(
+        "SELECT * FROM ai_analysis_tasks WHERE adapter_id=? AND provider_config_id=? AND preview_fingerprint=? AND status IN ('queued','preparing_context','analyzing','retrying') ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(input.adapterId, input.providerConfigId, input.previewFingerprint) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? mapAIAnalysisTask(row) : undefined;
+  } finally {
+    sqlite.close();
+  }
+}
+export function updateAIAnalysisTask(
+  taskId: string,
+  input: {
+    status?: AIAnalysisTaskStatus;
+    stage?: string;
+    attemptCount?: number;
+    retryAt?: string | null;
+    failureCode?: string | null;
+    failureMessage?: string | null;
+    result?: unknown;
+    completedAt?: string | null;
+  },
+): AIAnalysisTaskRecord | undefined {
+  const { sqlite } = openDatabase();
+  try {
+    const existing = sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) return undefined;
+    const nullableText = (value: unknown): string | null =>
+      typeof value === 'string' ? value : null;
+    const values = {
+      status: input.status ?? String(existing.status),
+      stage: input.stage ?? String(existing.stage),
+      attemptCount: input.attemptCount ?? Number(existing.attempt_count),
+      retryAt: 'retryAt' in input ? input.retryAt ?? null : nullableText(existing.retry_at),
+      failureCode: 'failureCode' in input ? input.failureCode ?? null : nullableText(existing.failure_code),
+      failureMessage:
+        'failureMessage' in input
+          ? input.failureMessage ?? null
+          : nullableText(existing.failure_message),
+      resultJson:
+        'result' in input ? JSON.stringify(input.result) ?? null : nullableText(existing.result_json),
+      completedAt: 'completedAt' in input ? input.completedAt ?? null : nullableText(existing.completed_at),
+      updatedAt: now(),
+    };
+    sqlite
+      .prepare(
+        'UPDATE ai_analysis_tasks SET status=?,stage=?,attempt_count=?,retry_at=?,failure_code=?,failure_message=?,result_json=?,updated_at=?,completed_at=? WHERE id=?',
+      )
+      .run(
+        values.status,
+        values.stage,
+        values.attemptCount,
+        values.retryAt,
+        values.failureCode,
+        values.failureMessage,
+        values.resultJson,
+        values.updatedAt,
+        values.completedAt,
+        taskId,
+      );
+    appendAuditWith(sqlite, `ai_analysis.${values.status}`, 'ai_analysis_task', taskId, {
+      stage: values.stage,
+      attemptCount: values.attemptCount,
+      failureCode: values.failureCode ?? null,
+    });
+    return mapAIAnalysisTask(
+      sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as Record<string, unknown>,
+    );
+  } finally {
+    sqlite.close();
+  }
+}
+export function cancelAIAnalysisTask(taskId: string): AIAnalysisTaskRecord | undefined {
+  const existing = getAIAnalysisTask(taskId);
+  if (!existing) return undefined;
+  if (!['queued', 'preparing_context', 'analyzing', 'retrying'].includes(existing.status))
+    return existing;
+  return updateAIAnalysisTask(taskId, {
+    status: 'cancelled',
+    stage: 'cancelled',
+    retryAt: null,
+    failureCode: 'CANCELLED',
+    failureMessage: 'AI analysis was cancelled.',
+    completedAt: now(),
+  });
+}
+export function failUnfinishedAIAnalysisTasksOnRestart(): number {
+  const { sqlite } = openDatabase();
+  try {
+    const timestamp = now();
+    let result;
+    try {
+      result = sqlite
+        .prepare(
+          "UPDATE ai_analysis_tasks SET status='failed',stage='failed',retry_at=NULL,failure_code='API_RESTARTED',failure_message='AI analysis was interrupted because the API restarted.',completed_at=?,updated_at=? WHERE status IN ('queued','preparing_context','analyzing','retrying')",
+        )
+        .run(timestamp, timestamp);
+    } catch (error) {
+      // A health/OpenAPI-only API instance can be constructed before initial
+      // migration. It has no task table to recover yet.
+      if (error instanceof Error && /no such table: ai_analysis_tasks/.test(error.message)) return 0;
+      throw error;
+    }
+    if (result.changes)
+      appendAuditWith(sqlite, 'ai_analysis.failed_after_restart', 'organisation', 'org_local', {
+        count: Number(result.changes),
+        failureCode: 'API_RESTARTED',
+      });
+    return Number(result.changes);
   } finally {
     sqlite.close();
   }
