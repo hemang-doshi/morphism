@@ -4,20 +4,19 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../lib/api';
 import { WorkspaceNav } from '../workspace-nav';
+import { providerPayload, type ProviderKind } from './provider-form';
 
-type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'openai_compatible';
 type Provider = {
   id: string;
   provider: ProviderKind;
   model: string;
   endpoint?: string;
   endpointHost: string;
-  maxTokens: number;
-  timeoutMs: number;
   inputPricePerMillion?: number;
   outputPricePerMillion?: number;
   retentionWarning: string;
   secretStatus: 'session' | 'environment' | 'encrypted' | 'missing';
+  runtimeMode: string;
   encryptedPersistenceAvailable: boolean;
   updatedAt: string;
 };
@@ -25,7 +24,8 @@ type Provider = {
 const defaults: Record<ProviderKind, string> = {
   openai: 'gpt-5-mini',
   anthropic: 'claude-sonnet-4-5',
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.5-flash',
+  mistral: 'mistral-large-latest',
   openai_compatible: 'local-model',
 };
 
@@ -52,33 +52,17 @@ export default function ProviderSettings() {
   }, []);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const formElement = event.currentTarget;
     setBusy(true);
     setError('');
     setNotice('');
-    const form = new FormData(event.currentTarget);
-    const endpoint = String(form.get('endpoint') ?? '').trim();
-    const apiKey = String(form.get('apiKey') ?? '').trim();
+    const payload = providerPayload(provider, new FormData(formElement));
     try {
       await api('/api/v1/ai/providers', {
         method: 'POST',
-        body: JSON.stringify({
-          provider,
-          model: String(form.get('model') ?? '').trim(),
-          ...(endpoint ? { endpoint } : {}),
-          ...(apiKey ? { apiKey } : {}),
-          organisationId: String(form.get('organisationId') ?? '').trim() || undefined,
-          projectId: String(form.get('projectId') ?? '').trim() || undefined,
-          maxTokens: Number(form.get('maxTokens')),
-          timeoutMs: Number(form.get('timeoutMs')),
-          inputPricePerMillion: optionalNumber(form.get('inputPricePerMillion')),
-          outputPricePerMillion: optionalNumber(form.get('outputPricePerMillion')),
-          persistSecret: form.get('persistSecret') === 'on',
-          privacyAcknowledged: form.get('privacyAcknowledged') === 'on',
-          customEndpointAcknowledged: form.get('customEndpointAcknowledged') === 'on',
-          retentionWarning: String(form.get('retentionWarning') ?? '').trim(),
-        }),
+        body: JSON.stringify(payload),
       });
-      event.currentTarget.reset();
+      formElement.reset();
       setNotice('Provider saved. The API key will never be returned to this browser.');
       await load();
     } catch (reason) {
@@ -97,7 +81,7 @@ export default function ProviderSettings() {
     setNotice('');
     try {
       await api(`/api/v1/ai/providers/${id}/test`, { method: 'POST' });
-      setNotice('Connection validated with a fixed structured ping. No project data was sent.');
+      setNotice('Connection validated. No project data was sent.');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Connection test failed.');
     } finally {
@@ -229,20 +213,6 @@ export default function ProviderSettings() {
             {advanced && (
               <div className="advanced-grid">
                 <label>
-                  Maximum output tokens
-                  <input name="maxTokens" type="number" min="128" max="32000" defaultValue="2000" />
-                </label>
-                <label>
-                  Timeout (ms)
-                  <input
-                    name="timeoutMs"
-                    type="number"
-                    min="1000"
-                    max="300000"
-                    defaultValue="30000"
-                  />
-                </label>
-                <label>
                   Input $ / 1M tokens
                   <input name="inputPricePerMillion" type="number" min="0" step="0.0001" />
                 </label>
@@ -297,10 +267,8 @@ export default function ProviderSettings() {
                       <dd>{item.endpointHost}</dd>
                     </div>
                     <div>
-                      <dt>Budget</dt>
-                      <dd>
-                        {item.maxTokens.toLocaleString()} tokens · {item.timeoutMs / 1000}s
-                      </dd>
+                      <dt>Runtime</dt>
+                      <dd>{item.runtimeMode}</dd>
                     </div>
                     <div>
                       <dt>Updated</dt>
@@ -309,7 +277,7 @@ export default function ProviderSettings() {
                   </dl>
                   <p>{item.retentionWarning}</p>
                   <footer>
-                    <span>Testing sends a fixed ping with no project data.</span>
+                    <span>Testing discovers model capability and sends no project data.</span>
                     <span className="provider-actions">
                       <button
                         disabled={busy}
@@ -339,9 +307,4 @@ export default function ProviderSettings() {
       </section>
     </main>
   );
-}
-
-function optionalNumber(value: FormDataEntryValue | null) {
-  const text = String(value ?? '').trim();
-  return text ? Number(text) : undefined;
 }

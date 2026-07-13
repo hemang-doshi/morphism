@@ -1,12 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { openDatabase, workspaceRoot } from './index.js';
+import { morphismHome, openDatabase } from './index.js';
 
 export function migrateDatabase(): string {
-  const home = process.env.MORPHISM_HOME
-    ? resolve(process.env.MORPHISM_HOME)
-    : resolve(workspaceRoot(), '.morphism');
+  const home = morphismHome();
 
   for (const directory of ['temp', 'retained', 'exports', 'logs']) {
     mkdirSync(resolve(home, directory), { recursive: true, mode: 0o700 });
@@ -49,6 +47,9 @@ export function migrateDatabase(): string {
     CREATE INDEX IF NOT EXISTS mapping_memory_target_idx ON mapping_memory(organisation_id,target_schema_id,target_path);
     CREATE TABLE IF NOT EXISTS ai_provider_configs (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), provider TEXT NOT NULL, model TEXT NOT NULL, endpoint TEXT, encrypted_secret TEXT, config_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS ai_provider_configs_org_idx ON ai_provider_configs(organisation_id,updated_at);
+    CREATE TABLE IF NOT EXISTS ai_analysis_tasks (id TEXT PRIMARY KEY, adapter_id TEXT NOT NULL REFERENCES adapters(id) ON DELETE CASCADE, provider_config_id TEXT NOT NULL REFERENCES ai_provider_configs(id) ON DELETE CASCADE, preview_fingerprint TEXT NOT NULL, exclusions_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL CHECK(status IN ('queued','preparing_context','analyzing','retrying','completed','failed','cancelled')), stage TEXT NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 0, retry_at TEXT, failure_code TEXT, failure_message TEXT, result_json TEXT, trace_id TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT);
+    CREATE INDEX IF NOT EXISTS ai_analysis_tasks_status_updated_idx ON ai_analysis_tasks(status,updated_at);
+    CREATE INDEX IF NOT EXISTS ai_analysis_tasks_adapter_idx ON ai_analysis_tasks(adapter_id,created_at);
     CREATE TABLE IF NOT EXISTS ai_calls (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id), project_id TEXT REFERENCES projects(id) ON DELETE SET NULL, provider_config_id TEXT REFERENCES ai_provider_configs(id) ON DELETE SET NULL, task TEXT NOT NULL, prompt_template_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL, response_fingerprint TEXT, token_estimate INTEGER NOT NULL, cost_estimate TEXT, status TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS ai_calls_org_created_idx ON ai_calls(organisation_id,created_at);
     CREATE TABLE IF NOT EXISTS clarification_items (id TEXT PRIMARY KEY, contract_version_id TEXT NOT NULL REFERENCES contract_versions(id) ON DELETE CASCADE, mapping_rule_id TEXT, question TEXT NOT NULL, reason TEXT NOT NULL, context_json TEXT NOT NULL, response_schema_json TEXT NOT NULL, sensitivity TEXT NOT NULL, answer_json TEXT, status TEXT NOT NULL DEFAULT 'open', created_by TEXT NOT NULL REFERENCES users(id), answered_by_label TEXT, created_at TEXT NOT NULL, answered_at TEXT);
@@ -62,7 +63,13 @@ export function migrateDatabase(): string {
     INSERT OR IGNORE INTO organisations(id,name,mode,policy_json,created_at,updated_at) VALUES ('org_local','Personal workspace','personal','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO users(id,email,display_name,status,created_at) VALUES ('usr_local','owner@morphism.local','Local owner','active',CURRENT_TIMESTAMP);
     INSERT OR IGNORE INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local','usr_local','owner',1,CURRENT_TIMESTAMP);
-    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0006',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0006', updated_at=CURRENT_TIMESTAMP;
+    UPDATE ai_provider_configs
+    SET model='gemini-3.5-flash', updated_at=CURRENT_TIMESTAMP
+    WHERE provider='gemini' AND model='gemini-2.5-flash';
+    UPDATE ai_provider_configs
+    SET config_json=json_remove(config_json, '$.maxTokens', '$.timeoutMs'), updated_at=CURRENT_TIMESTAMP
+    WHERE json_type(config_json, '$.maxTokens') IS NOT NULL OR json_type(config_json, '$.timeoutMs') IS NOT NULL;
+    INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0009',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0009', updated_at=CURRENT_TIMESTAMP;
     COMMIT;
   `);
   sqlite.close();

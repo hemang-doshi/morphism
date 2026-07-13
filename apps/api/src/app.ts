@@ -3,11 +3,21 @@ import multipart from '@fastify/multipart';
 import swagger from '@fastify/swagger';
 import Fastify from 'fastify';
 
-import { openDatabase } from '@morphism/database';
+import {
+  failUnfinishedAIAnalysisTasksOnRestart,
+  migrateDatabase,
+  openDatabase,
+} from '@morphism/database';
 import { API_VERSION, type HealthStatus } from '@morphism/domain';
 import { registerRoutes, type RouteDependencies } from './routes.js';
 
 export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
+  // The API may be restarted by the dev watcher after database code changes,
+  // without re-running the top-level dev command that normally migrates first.
+  migrateDatabase();
+  // Session-only BYOK credentials cannot survive a process restart. Make any
+  // interrupted task explicit instead of leaving it apparently in progress.
+  failUnfinishedAIAnalysisTasksOnRestart();
   const app = Fastify({
     logger: {
       level: process.env.LOG_LEVEL ?? 'info',
@@ -79,10 +89,12 @@ export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
         ? error.statusCode
         : 500;
     const message = error instanceof Error ? error.message : 'Invalid request';
+    const expose =
+      typeof error === 'object' && error !== null && 'expose' in error && error.expose === true;
     void reply.status(statusCode).send({
       error: {
         code: statusCode < 500 ? 'REQUEST_INVALID' : 'INTERNAL_ERROR',
-        message: statusCode < 500 ? message : 'The request could not be completed.',
+        message: statusCode < 500 || expose ? message : 'The request could not be completed.',
         details: { traceId: request.id },
       },
     });

@@ -10,7 +10,7 @@ Model-assisted mapping can improve semantic suggestions, but source profiles may
 
 ## Decision
 
-Keep all provider traffic behind the local `@morphism/provider-sdk` boundary. OpenAI, Anthropic, Gemini, and OpenAI-compatible models use direct AI SDK adapters and one strict structured-response schema. Custom endpoints require an explicit acknowledgement, HTTPS unless loopback, public DNS resolution, and redirect rejection.
+Keep all provider traffic behind the local `@morphism/provider-sdk` boundary. OpenAI, Anthropic, Gemini, Mistral, and OpenAI-compatible models use direct AI SDK adapters and one strict structured-response schema. Custom endpoints require an explicit acknowledgement, HTTPS unless loopback, public DNS resolution, and redirect rejection.
 
 Every mapping request is a two-step operation. The API derives a minimized outbound payload, replaces all sample values with safe type or privacy tokens, excludes secret, restricted, and never-shareable fields, and returns a stable context fingerprint. The browser shows readable and raw forms and allows fields or samples to be removed. The send endpoint reconstructs the payload and rejects a stale fingerprint.
 

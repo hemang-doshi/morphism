@@ -1866,6 +1866,46 @@ html[data-theme='dark'] .empty-illustration span {
   color: var(--green);
   font-size: 9px;
 }
+.mapping-actions .mapping-operation {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-dark);
+  font-weight: 700;
+}
+.mapping-actions .ai-task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-dark);
+  font-size: 9px;
+  font-weight: 700;
+}
+.ai-task-status i {
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: mapping-operation-spin 0.75s linear infinite;
+}
+.mapping-operation i,
+.button-spinner {
+  width: 12px;
+  height: 12px;
+  display: inline-block;
+  flex: 0 0 auto;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: mapping-operation-spin 0.75s linear infinite;
+  vertical-align: -2px;
+}
+@keyframes mapping-operation-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .mapping-actions .ai-button {
   border-color: var(--accent);
   color: #fff;
@@ -2080,6 +2120,44 @@ html[data-theme='dark'] .empty-illustration span {
 }
 .ai-review {
   margin-top: 18px;
+}
+.ai-task-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+}
+.ai-task-panel h3 {
+  margin: 3px 0 5px;
+  font: 500 21px Georgia, serif;
+}
+.ai-task-panel .ai-task-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ai-task-panel p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ai-task-panel .ai-task-detail {
+  margin-top: 8px;
+  max-width: 660px;
+  color: var(--ink);
+}
+.ai-task-panel.failed,
+.ai-task-panel.cancelled {
+  border-left-color: #b54a37;
+  background: color-mix(in srgb, #b54a37 6%, var(--paper));
+}
+.ai-task-actions {
+  flex: 0 0 auto;
 }
 .ai-review h3 {
   margin: 0;

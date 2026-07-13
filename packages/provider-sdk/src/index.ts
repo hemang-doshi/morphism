@@ -4,6 +4,9 @@ import { isIP } from 'node:net';
 
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+// AI SDK 6 consumes provider specification v3. Keep @ai-sdk/mistral on 3.x;
+// Mistral 4.x emits specification v4 models that this core cannot execute.
+import { createMistral } from '@ai-sdk/mistral';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { transformSchema, type TransformNode } from '@morphism/contract';
@@ -13,7 +16,12 @@ import { detectSensitiveValue } from '@morphism/security';
 import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 
-export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'openai_compatible';
+export type ProviderKind =
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'mistral'
+  | 'openai_compatible';
 export type ProviderConfig = {
   id: string;
   provider: ProviderKind;
@@ -21,8 +29,6 @@ export type ProviderConfig = {
   endpoint?: string;
   organisationId?: string;
   projectId?: string;
-  maxTokens: number;
-  timeoutMs: number;
   inputPricePerMillion?: number;
   outputPricePerMillion?: number;
   privacyAcknowledged: boolean;
@@ -43,7 +49,7 @@ export type PrivacyPreview = {
   provider: ProviderKind;
   model: string;
   endpointHost: string;
-  promptTemplateVersion: 'mapping-v1';
+  promptTemplateVersion: 'mapping-v2';
   fields: PrivacyField[];
   excluded: Array<{ name: string; reason: string }>;
   targetFields: Array<{ path: string; type: string; required: boolean; description?: string }>;
@@ -67,6 +73,30 @@ export type ProfileFieldForAI = {
   candidateSecret: boolean;
   neverShareable: boolean;
 };
+export type ModelCapabilities = {
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+  supportsStructuredOutput: boolean;
+  discoveredAt: string;
+  source: 'provider' | 'fallback';
+};
+export type ProviderRuntimeOptions = {
+  maxOutputTokens?: number;
+  abortSignal?: AbortSignal;
+};
+export class ProviderCapabilityError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode?: number,
+  ) {
+    super(message);
+    this.name = 'ProviderCapabilityError';
+  }
+}
+
+const capabilityCache = new Map<string, { value: ModelCapabilities; expiresAt: number }>();
+const CAPABILITY_CACHE_MS = 60 * 60 * 1000;
+export const PROVIDER_ATTEMPT_TIMEOUT_MS = 120_000;
 
 export const aiProposalSchema = z
   .object({
@@ -100,10 +130,136 @@ export const aiResponseSchema = z
   .strict();
 export type AIResponse = z.infer<typeof aiResponseSchema>;
 
+// Every provider receives the same bounded semantic recipe. The recursive
+// Morphism transform AST is materialized and validated locally so provider
+// schema dialects never need to represent it.
+const geminiIntentSchema = z.enum([
+  'direct',
+  'normalize_text',
+  'cast',
+  'parse_date',
+  'arithmetic',
+  'currency_amount',
+]);
+const geminiOperationSchema = z.enum([
+  'none',
+  'trim',
+  'uppercase',
+  'lowercase',
+  'title_case',
+  'cast_string',
+  'cast_integer',
+  'cast_decimal',
+  'cast_boolean',
+]);
+const geminiArithmeticOperatorSchema = z.enum(['none', 'add', 'subtract', 'multiply', 'divide']);
+const geminiSourceRoleSchema = z.enum(['primary', 'tax', 'rate', 'component']);
+const mappingRecipeResponseSchema = z
+  .object({
+    proposals: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            target: z.string(),
+            intent: geminiIntentSchema,
+            sources: z
+              .array(
+                z
+                  .object({
+                    field: z.string(),
+                    role: geminiSourceRoleSchema,
+                    semantic: z.string(),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(3),
+            operation: geminiOperationSchema,
+            arithmeticOperator: geminiArithmeticOperatorSchema,
+            dateFormats: z.array(z.string()).max(5),
+            modelConfidence: z.number(),
+            evidence: z.array(z.string()),
+            assumptions: z.array(z.string()),
+            risks: z.array(z.string()),
+          })
+          .strict(),
+      )
+      .max(500),
+    clarifications: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            question: z.string(),
+            targets: z.array(z.string()),
+            sources: z.array(z.string()),
+          })
+          .strict(),
+      )
+      .max(100),
+  })
+  .strict();
+type MappingRecipeResponse = z.infer<typeof mappingRecipeResponseSchema>;
+
+export async function resolveModelCapabilities(
+  config: ProviderConfig,
+  secret: string,
+  input: { fetch?: typeof fetch; now?: () => number; signal?: AbortSignal } = {},
+): Promise<ModelCapabilities> {
+  if (config.provider !== 'gemini')
+    return {
+      supportsStructuredOutput: config.provider !== 'openai_compatible',
+      discoveredAt: new Date().toISOString(),
+      source: 'fallback',
+    };
+  const now = input.now?.() ?? Date.now();
+  const key = `${config.provider}:${config.model.replace(/^models\//, '')}`;
+  const cached = capabilityCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+  const model = config.model.replace(/^models\//, '');
+  const response = await (input.fetch ?? fetch)(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`,
+    {
+      headers: { 'x-goog-api-key': secret },
+      ...(input.signal ? { signal: input.signal } : {}),
+    },
+  );
+  if (!response.ok) {
+    const message = await providerErrorMessage(response);
+    throw new ProviderCapabilityError(
+      `Gemini model capabilities could not be loaded${message ? `: ${message}` : '.'}`,
+      response.status,
+    );
+  }
+  const payload = (await response.json()) as {
+    inputTokenLimit?: unknown;
+    outputTokenLimit?: unknown;
+  };
+  const outputTokenLimit = positiveInteger(payload.outputTokenLimit);
+  if (!outputTokenLimit)
+    throw new ProviderCapabilityError('Gemini model did not report an output token limit.');
+  const inputTokenLimit = positiveInteger(payload.inputTokenLimit);
+  const value: ModelCapabilities = {
+    ...(inputTokenLimit ? { inputTokenLimit } : {}),
+    outputTokenLimit,
+    supportsStructuredOutput: true,
+    discoveredAt: new Date(now).toISOString(),
+    source: 'provider',
+  };
+  capabilityCache.set(key, { value, expiresAt: now + CAPABILITY_CACHE_MS });
+  return value;
+}
+
+export function clearModelCapabilityCache(): void {
+  capabilityCache.clear();
+}
+
 export function providerEndpoint(config: ProviderConfig): string {
   if (config.provider === 'openai') return 'https://api.openai.com/v1';
   if (config.provider === 'anthropic') return 'https://api.anthropic.com';
   if (config.provider === 'gemini') return 'https://generativelanguage.googleapis.com';
+  if (config.provider === 'mistral') return 'https://api.mistral.ai/v1';
   return config.endpoint ?? '';
 }
 
@@ -162,7 +318,7 @@ export function preparePrivacyPreview(input: {
     }));
   const outboundPayload = {
     task: 'mapping_suggestions',
-    promptTemplateVersion: 'mapping-v1',
+    promptTemplateVersion: 'mapping-v2',
     source: { fields },
     target: { fields: targetFields },
     rules: {
@@ -173,10 +329,11 @@ export function preparePrivacyPreview(input: {
   };
   const serialized = stableStringify(outboundPayload);
   const estimatedInputTokens = Math.ceil(serialized.length / 4);
-  const estimatedOutputTokens = input.config.maxTokens;
+  const estimatedOutputTokens = 0;
   const estimatedCost =
     input.config.inputPricePerMillion !== undefined &&
-    input.config.outputPricePerMillion !== undefined
+    input.config.outputPricePerMillion !== undefined &&
+    estimatedOutputTokens > 0
       ? (estimatedInputTokens / 1_000_000) * input.config.inputPricePerMillion +
         (estimatedOutputTokens / 1_000_000) * input.config.outputPricePerMillion
       : undefined;
@@ -184,7 +341,7 @@ export function preparePrivacyPreview(input: {
     provider: input.config.provider,
     model: input.config.model,
     endpointHost: new URL(providerEndpoint(input.config)).host,
-    promptTemplateVersion: 'mapping-v1',
+    promptTemplateVersion: 'mapping-v2',
     fields,
     excluded,
     targetFields,
@@ -243,11 +400,21 @@ export function combineAIWithDeterministic(
   return response.proposals.map((proposal) => {
     const baseline = deterministic.find((item) => item.target === proposal.target);
     const deterministicScore = baseline?.deterministicScore ?? 0;
+    const deterministicDisagrees =
+      Boolean(baseline) &&
+      (baseline!.sources.length !== proposal.sources.length ||
+        baseline!.sources.some((source) => !proposal.sources.includes(source)));
+    const risks = [
+      ...proposal.risks,
+      ...(deterministicDisagrees
+        ? ['AI source selection disagrees with the deterministic candidate; human review is required.']
+        : []),
+    ];
     const combined =
       Math.round((deterministicScore * 0.8 + proposal.modelConfidence * 0.2) * 1000) / 1000;
     const ambiguous =
       Boolean(proposal.clarificationQuestion) ||
-      proposal.risks.some((risk) => /ambig|conflict|unknown/i.test(risk));
+      deterministicDisagrees || risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
     const transform = proposal.transform as TransformNode;
     return {
       id: proposal.id,
@@ -269,7 +436,7 @@ export function combineAIWithDeterministic(
         combined_confidence: combined,
         evidence: proposal.evidence,
         assumptions: proposal.assumptions,
-        risks: proposal.risks,
+        risks,
         human_approval_required: true,
       },
     };
@@ -283,6 +450,7 @@ export async function runMappingAI(input: {
   sourceNames: Set<string>;
   targetNames: Set<string>;
   model?: LanguageModel;
+  runtime?: ProviderRuntimeOptions;
 }): Promise<{
   response: AIResponse;
   usage: { inputTokens: number; outputTokens: number };
@@ -293,16 +461,32 @@ export async function runMappingAI(input: {
   )
     throw new Error('Privacy Preview fingerprint no longer matches the outbound payload.');
   const model = input.model ?? (await createProviderModel(input.config, input.secret));
+  const system =
+    'You propose only safe Morphism semantic mapping recipes. Never approve, publish, execute, reveal secrets, or invent source/target fields. Return one JSON object with exactly `proposals` and `clarifications`, with no Markdown. Every proposal must use exact source field names and target paths from the context. `sources` contains one to three candidates with a role of primary, tax, rate, or component and a short semantic explanation. Use intent direct, normalize_text, cast, parse_date, arithmetic, or currency_amount. Use operation none, trim, uppercase, lowercase, title_case, cast_string, cast_integer, cast_decimal, or cast_boolean. An explicit source whose semantic meaning matches the target always wins over a derivation: map an available subtotal, tax, total, net, gross, billing, shipping, pickup, or delivery field directly. Use arithmetic only when no explicitly matching source exists. For currency_amount, choose an already semantically matching net or gross source; when an explicit matching NET or GROSS field exists, use that direct field instead of deriving it from other monetary fields. If tax treatment is uncertain, omit the proposal and add a clarification. Use empty dateFormats except parse_date. Never invent an unsupported conversion.';
   const result = await generateText({
     model,
-    output: Output.object({ schema: aiResponseSchema }),
-    system:
-      'You propose only Morphism contract v1 mappings. Never approve, publish, execute, reveal secrets, or invent source/target fields. Return supported declarative transforms only.',
+    output: Output.object({ schema: mappingRecipeResponseSchema }),
+    system,
     prompt: stableStringify(input.preview.outboundPayload),
-    maxOutputTokens: input.config.maxTokens,
-    abortSignal: AbortSignal.timeout(input.config.timeoutMs),
+    temperature: 0,
+    ...(input.runtime?.maxOutputTokens
+      ? { maxOutputTokens: input.runtime.maxOutputTokens }
+      : {}),
+    ...mappingProviderOptions(input.config),
+    // AI analysis owns its retry policy so one task means at most three
+    // provider attempts, rather than three nested SDK retries per task.
+    maxRetries: 0,
+    abortSignal: input.runtime?.abortSignal ?? AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS),
   });
-  const response = validateAIResponse(result.output, input.sourceNames, input.targetNames);
+  const response = validateAIResponse(
+    materializeMappingRecipeResponse(
+      mappingRecipeResponseSchema.parse(result.output),
+      input.sourceNames,
+      input.targetNames,
+    ),
+    input.sourceNames,
+    input.targetNames,
+  );
   return {
     response,
     usage: {
@@ -317,6 +501,7 @@ export async function testProviderConnection(input: {
   config: ProviderConfig;
   secret: string;
   model?: LanguageModel;
+  runtime?: ProviderRuntimeOptions;
 }): Promise<{ ok: true; inputTokens: number; outputTokens: number }> {
   const model = input.model ?? (await createProviderModel(input.config, input.secret));
   const result = await generateText({
@@ -329,13 +514,14 @@ export async function testProviderConnection(input: {
     }),
     system: 'Return only the requested structured connection acknowledgement.',
     prompt: 'Confirm this provider connection. Do not process user or project data.',
-    maxOutputTokens: 32,
-    // Gemini 2.5 models can spend a short test's full budget on hidden thinking.
-    // Disable it here so the fixed acknowledgement can be returned within 32 tokens.
-    ...(input.config.provider === 'gemini'
-      ? { providerOptions: { google: { thinkingConfig: { thinkingBudget: 0 } } } }
+    ...(input.runtime?.maxOutputTokens
+      ? { maxOutputTokens: input.runtime.maxOutputTokens }
       : {}),
-    abortSignal: AbortSignal.timeout(input.config.timeoutMs),
+    // A fixed acknowledgement needs enough budget for the response itself.
+    // Gemini 3 controls its dynamic thinking with a level; 2.5 uses a token budget.
+    ...geminiThinkingOptions(input.config),
+    maxRetries: 0,
+    abortSignal: input.runtime?.abortSignal ?? AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS),
   });
   if (!result.output.connected) throw new Error('Provider did not acknowledge the connection.');
   return {
@@ -343,6 +529,151 @@ export async function testProviderConnection(input: {
     inputTokens: tokenNumber(result.usage.inputTokens),
     outputTokens: tokenNumber(result.usage.outputTokens),
   };
+}
+
+function geminiThinkingOptions(config: ProviderConfig) {
+  if (config.provider !== 'gemini') return {};
+  const isGemini3 = /^(?:models\/)?gemini-3(?:\.|-)/.test(config.model);
+  return {
+    providerOptions: {
+      google: {
+        thinkingConfig: isGemini3 ? { thinkingLevel: 'minimal' as const } : { thinkingBudget: 0 },
+      },
+    },
+  };
+}
+
+function geminiMappingOptions(config: ProviderConfig) {
+  const thinking = geminiThinkingOptions(config);
+  const google =
+    'providerOptions' in thinking && thinking.providerOptions
+      ? thinking.providerOptions.google
+      : undefined;
+  return { providerOptions: { google: { ...google, structuredOutputs: true } } };
+}
+
+function mappingProviderOptions(config: ProviderConfig) {
+  if (config.provider === 'openai')
+    return { providerOptions: { openai: { strictJsonSchema: true } } };
+  if (config.provider === 'anthropic')
+    return { providerOptions: { anthropic: { structuredOutputMode: 'outputFormat' } } };
+  if (config.provider === 'gemini') return geminiMappingOptions(config);
+  if (config.provider === 'mistral')
+    return { providerOptions: { mistral: { strictJsonSchema: true } } };
+  // The compatible adapter uses strict JSON Schema by default when the target
+  // implements the OpenAI response_format contract.
+  return {};
+}
+
+export function materializeMappingRecipeResponse(
+  response: MappingRecipeResponse,
+  sourceNames: Set<string>,
+  targetNames: Set<string>,
+): AIResponse {
+  const clarifications = [...response.clarifications];
+  return {
+    proposals: response.proposals.flatMap((proposal) => {
+      try {
+        const sources = proposal.sources.map((source) => source.field);
+        if (!targetNames.has(proposal.target))
+          throw new Error('the target is not in the approved preview');
+        if (sources.some((source) => !sourceNames.has(source)))
+          throw new Error('a source is not in the approved preview');
+        return [
+          {
+            id: proposal.id,
+            target: proposal.target,
+            sources,
+            transform: mappingRecipeTransform(proposal),
+            modelConfidence: proposal.modelConfidence,
+            evidence: proposal.evidence,
+            assumptions: proposal.assumptions,
+            risks: proposal.risks,
+          },
+        ];
+      } catch (error) {
+        clarifications.push({
+          id: `clarify_${proposal.id}`,
+          question:
+            error instanceof Error
+              ? `Confirm the mapping for ${proposal.target}: ${error.message}`
+              : `Confirm the mapping for ${proposal.target}.`,
+          targets: [proposal.target],
+          sources: proposal.sources.map((source) => source.field),
+        });
+        return [];
+      }
+    }),
+    clarifications,
+  };
+}
+
+function mappingRecipeTransform(
+  proposal: MappingRecipeResponse['proposals'][number],
+): TransformNode {
+  const primary = proposal.sources.find((source) => source.role === 'primary')?.field;
+  if (!primary) throw new Error('a primary source is required');
+  const field: TransformNode = { op: 'field', name: primary };
+  if (proposal.intent === 'direct' || proposal.intent === 'currency_amount') {
+    if (proposal.operation !== 'none') throw new Error('the selected semantic intent is inconsistent');
+    if (proposal.intent === 'currency_amount') {
+      if (proposal.sources.length !== 1)
+        throw new Error('currency mapping must use one semantically matching source');
+      const expected = currencyTreatment(proposal.target);
+      const described = `${primary} ${proposal.sources[0]?.semantic ?? ''}`.toLowerCase();
+      if (expected && !described.includes(expected))
+        throw new Error(`the source does not establish that it is ${expected}`);
+    }
+    return { op: 'identity', input: field };
+  }
+  if (proposal.intent === 'normalize_text') {
+    if (!['trim', 'uppercase', 'lowercase', 'title_case'].includes(proposal.operation))
+      throw new Error('text normalization requires a supported operation');
+    return { op: proposal.operation as 'trim' | 'uppercase' | 'lowercase' | 'title_case', input: field };
+  }
+  if (proposal.intent === 'cast') {
+    const target = proposal.operation.replace(/^cast_/, '');
+    if (!['string', 'integer', 'decimal', 'boolean'].includes(target))
+      throw new Error('cast requires an explicit target type');
+    return { op: 'cast', input: field, to: target as 'string' | 'integer' | 'decimal' | 'boolean' };
+  }
+  if (proposal.intent === 'parse_date') {
+    if (!proposal.dateFormats.length) throw new Error('date parsing requires at least one format');
+    return { op: 'parse_date', input: field, formats: proposal.dateFormats };
+  }
+  const component = proposal.sources.find((source) => source.role === 'component')?.field;
+  if (!component || proposal.arithmeticOperator === 'none')
+    throw new Error('arithmetic requires a component source and operator');
+  if (proposal.sources.length !== 2)
+    throw new Error('arithmetic requires exactly a primary source and one component source');
+  return {
+    op: 'arithmetic',
+    operator: proposal.arithmeticOperator,
+    left: field,
+    right: { op: 'field', name: component },
+  };
+}
+
+function currencyTreatment(target: string): 'net' | 'gross' | undefined {
+  const normalized = target.toLowerCase();
+  if (/net|pre_?tax|subtotal/.test(normalized)) return 'net';
+  if (/gross|post_?tax|total/.test(normalized)) return 'gross';
+  return undefined;
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  const number = typeof value === 'number' ? value : Number(value);
+  return Number.isInteger(number) && number > 0 ? number : undefined;
+}
+
+async function providerErrorMessage(response: Response): Promise<string | undefined> {
+  try {
+    const body = (await response.json()) as { error?: { message?: unknown }; message?: unknown };
+    const message = body.error?.message ?? body.message;
+    return typeof message === 'string' ? message.slice(0, 500) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function createProviderModel(
@@ -359,6 +690,7 @@ export async function createProviderModel(
   if (config.provider === 'anthropic') return createAnthropic({ apiKey: secret })(config.model);
   if (config.provider === 'gemini')
     return createGoogleGenerativeAI({ apiKey: secret })(config.model);
+  if (config.provider === 'mistral') return createMistral({ apiKey: secret })(config.model);
   if (!config.endpoint || !config.customEndpointAcknowledged)
     throw new Error('Custom endpoint requires explicit acknowledgement.');
   await assertSafeCustomEndpoint(config.endpoint);

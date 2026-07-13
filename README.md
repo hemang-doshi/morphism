@@ -19,11 +19,12 @@ Morphism starts the web interface, local API, SQLite-backed worker, migrations, 
 
 ## Optional BYOK AI
 
-Open **Settings** to configure OpenAI, Anthropic, Gemini, or an explicitly trusted OpenAI-compatible endpoint. Keys are session-only unless a 32-byte hex or base64 `MORPHISM_MASTER_KEY` enables AES-256-GCM persistence. Provider keys may instead be supplied to the API process through:
+Open **Settings** to configure OpenAI, Anthropic, Gemini, Mistral, or an explicitly trusted OpenAI-compatible endpoint. Keys are session-only unless a 32-byte hex or base64 `MORPHISM_MASTER_KEY` enables AES-256-GCM persistence. Provider keys may instead be supplied to the API process through:
 
 - `MORPHISM_OPENAI_API_KEY`
 - `MORPHISM_ANTHROPIC_API_KEY`
 - `MORPHISM_GEMINI_API_KEY`
+- `MORPHISM_MISTRAL_API_KEY`
 - `MORPHISM_COMPATIBLE_API_KEY`
 
 Environment keys still require a provider/model configuration in Settings. Every mapping request shows an exact Privacy Preview; samples are tokenized and secret, restricted, or never-shareable fields are excluded by default. No paid provider call is made by setup, startup, or automated tests.

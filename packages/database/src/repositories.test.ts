@@ -242,15 +242,20 @@ describe('project and adapter repositories', () => {
   });
   it('exports redacted support diagnostics without secrets, raw values, or local paths', () => {
     const previous = process.env.MORPHISM_OPENAI_API_KEY;
+    const previousMistral = process.env.MORPHISM_MISTRAL_API_KEY;
     try {
       process.env.MORPHISM_OPENAI_API_KEY = 'sk-support-secret';
+      process.env.MORPHISM_MISTRAL_API_KEY = 'mistral-support-secret';
       const bundle = createSupportBundle();
       const serialized = JSON.stringify(bundle);
       expect(bundle).toMatchObject({
         format: 'morphism.support.bundle.v1',
         security: {
           telemetry: 'disabled',
-          providerEnvironmentKeysConfigured: ['MORPHISM_OPENAI_API_KEY'],
+          providerEnvironmentKeysConfigured: [
+            'MORPHISM_OPENAI_API_KEY',
+            'MORPHISM_MISTRAL_API_KEY',
+          ],
         },
         redaction: {
           rawRowsIncluded: false,
@@ -259,10 +264,13 @@ describe('project and adapter repositories', () => {
         },
       });
       expect(serialized).not.toContain('sk-support-secret');
+      expect(serialized).not.toContain('mistral-support-secret');
       expect(serialized).not.toContain(home);
     } finally {
       if (previous === undefined) delete process.env.MORPHISM_OPENAI_API_KEY;
       else process.env.MORPHISM_OPENAI_API_KEY = previous;
+      if (previousMistral === undefined) delete process.env.MORPHISM_MISTRAL_API_KEY;
+      else process.env.MORPHISM_MISTRAL_API_KEY = previousMistral;
     }
   });
 });

@@ -22,12 +22,74 @@ import { buildApp } from './app.js';
 
 const homes: string[] = [];
 
+async function waitForAIAnalysisTask(
+  app: Awaited<ReturnType<typeof buildApp>>,
+  taskId: string,
+): Promise<Record<string, unknown>> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const response = await app.inject({ method: 'GET', url: `/api/v1/ai/tasks/${taskId}` });
+    const task = response.json() as Record<string, unknown>;
+    if (['completed', 'failed', 'cancelled'].includes(String(task.status))) return task;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`AI analysis task ${taskId} did not complete in time.`);
+}
+
 afterEach(() => {
   delete process.env.MORPHISM_HOME;
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
 
 describe('local API foundation', () => {
+  it('registers Mistral as a first-class AI provider', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-mistral-provider-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+
+    const app = await buildApp();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/providers',
+      payload: {
+        provider: 'mistral',
+        model: 'mistral-large-latest',
+        privacyAcknowledged: true,
+      },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({
+      provider: 'mistral',
+      model: 'mistral-large-latest',
+      endpointHost: 'api.mistral.ai',
+    });
+    await app.close();
+  });
+
+  it('migrates a stale local database before routes use newly added tables', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-stale-database-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+
+    const stale = openDatabase();
+    stale.sqlite.exec("DROP TABLE ai_analysis_tasks; UPDATE system_state SET value='0008' WHERE key='schema_version';");
+    stale.sqlite.close();
+
+    const app = await buildApp();
+    const migrated = openDatabase();
+    expect(
+      migrated.sqlite
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ai_analysis_tasks'")
+        .get(),
+    ).toEqual({ name: 'ai_analysis_tasks' });
+    expect(
+      migrated.sqlite.prepare("SELECT value FROM system_state WHERE key='schema_version'").get(),
+    ).toEqual({ value: '0009' });
+    migrated.sqlite.close();
+    await app.close();
+  });
+
   it('queues an idempotent production execution, runs it in the worker, and serves verifiable artifacts', async () => {
     const home = mkdtempSync(join(tmpdir(), 'morphism-api-execution-'));
     homes.push(home);
@@ -424,12 +486,19 @@ describe('local API foundation', () => {
         },
       ],
     } satisfies AIResponse;
+    let returnNoOutput = false;
     const app = await buildApp({
-      runMappingAI: async () => ({
-        response,
-        usage: { inputTokens: 120, outputTokens: 80 },
-        responseFingerprint: 'sha256:mock-response',
-      }),
+      runMappingAI: async () => {
+        if (returnNoOutput)
+          throw Object.assign(new Error('No output generated.'), {
+            name: 'AI_NoOutputGeneratedError',
+          });
+        return {
+          response,
+          usage: { inputTokens: 120, outputTokens: 80 },
+          responseFingerprint: 'sha256:mock-response',
+        };
+      },
     });
     const project = (
       await app.inject({ method: 'POST', url: '/api/v1/projects', payload: { name: 'AI test' } })
@@ -520,8 +589,6 @@ describe('local API foundation', () => {
         model: 'mock-model',
         apiKey: 'mock-secret-that-must-not-return',
         privacyAcknowledged: true,
-        maxTokens: 500,
-        timeoutMs: 2000,
       },
     });
     expect(providerResponse.statusCode).toBe(201);
@@ -554,15 +621,19 @@ describe('local API foundation', () => {
       url: `/api/v1/adapters/${adapter.id}/suggestions/ai/run`,
       payload: { providerConfigId: provider.id, previewFingerprint: preview.contextFingerprint },
     });
-    expect(run.statusCode).toBe(200);
-    expect(run.json()).toMatchObject({
-      proposals: [
+    expect(run.statusCode).toBe(202);
+    const completed = await waitForAIAnalysisTask(app, run.json().taskId as string);
+    expect(completed).toMatchObject({
+      status: 'completed',
+      result: {
+        proposals: [
         {
           target: 'price.amount',
           status: 'needs_clarification',
           suggestion: { human_approval_required: true },
         },
-      ],
+        ],
+      },
     });
     const workspace = await app.inject({
       method: 'GET',
@@ -576,6 +647,69 @@ describe('local API foundation', () => {
         metadata: expect.objectContaining({ rawValuesIncluded: false }),
       }),
     ]);
+    returnNoOutput = true;
+    const noOutput = await app.inject({
+      method: 'POST',
+      url: `/api/v1/adapters/${adapter.id}/suggestions/ai/run`,
+      payload: { providerConfigId: provider.id, previewFingerprint: preview.contextFingerprint },
+    });
+    expect(noOutput.statusCode).toBe(202);
+    const failed = await waitForAIAnalysisTask(app, noOutput.json().taskId as string);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      failure: {
+        code: 'INVALID_PROVIDER_RESPONSE',
+        message: 'Provider returned an invalid mapping proposal.',
+      },
+    });
+    await app.close();
+  });
+
+  it('returns a safe provider connection error instead of a generic server failure', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-provider-error-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+    const app = await buildApp({
+      resolveModelCapabilities: async () => ({
+        outputTokenLimit: 12_345,
+        supportsStructuredOutput: true,
+        discoveredAt: new Date().toISOString(),
+        source: 'provider' as const,
+      }),
+      testProviderConnection: async ({ runtime }) => {
+        expect(runtime).toMatchObject({ maxOutputTokens: 12_345 });
+        throw Object.assign(new Error('The configured Gemini API key is not valid.'), {
+          statusCode: 400,
+          responseBody: JSON.stringify({
+            error: { message: 'The configured Gemini API key is not valid.' },
+          }),
+        });
+      },
+    });
+    const provider = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/providers',
+      payload: {
+        provider: 'gemini',
+        model: 'gemini-3.5-flash',
+        apiKey: 'test-key',
+        privacyAcknowledged: true,
+      },
+    });
+
+    const result = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/providers/${provider.json().id}/test`,
+    });
+
+    expect(result.statusCode).toBe(502);
+    expect(result.json()).toMatchObject({
+      error: {
+        message:
+          'Provider connection test failed (HTTP 400): The configured Gemini API key is not valid.',
+      },
+    });
     await app.close();
   });
 

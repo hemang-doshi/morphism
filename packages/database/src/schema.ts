@@ -156,6 +156,31 @@ export const aiProviderConfigs = sqliteTable('ai_provider_configs', {
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+export const aiAnalysisTasks = sqliteTable('ai_analysis_tasks', {
+  id: text('id').primaryKey(),
+  adapterId: text('adapter_id')
+    .notNull()
+    .references(() => adapters.id),
+  providerConfigId: text('provider_config_id')
+    .notNull()
+    .references(() => aiProviderConfigs.id),
+  previewFingerprint: text('preview_fingerprint').notNull(),
+  exclusionsJson: text('exclusions_json').notNull(),
+  status: text('status').notNull(),
+  stage: text('stage').notNull(),
+  attemptCount: integer('attempt_count').notNull(),
+  retryAt: text('retry_at'),
+  failureCode: text('failure_code'),
+  failureMessage: text('failure_message'),
+  resultJson: text('result_json'),
+  traceId: text('trace_id').notNull(),
+  createdBy: text('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+  completedAt: text('completed_at'),
+});
 export const aiCalls = sqliteTable('ai_calls', {
   id: text('id').primaryKey(),
   organisationId: text('organisation_id')
