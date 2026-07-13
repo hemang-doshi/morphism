@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { WorkspaceNav } from '../workspace-nav';
+import { ProductProviders } from '@/features/shell/product-providers';
+import { ProductShell } from '@/features/shell/product-shell';
+import { SettingsSectionNav } from '@/features/settings/settings-section-nav';
 
 type Call = {
   id: string;
@@ -60,13 +62,14 @@ export default function PrivacyConsole() {
     await load();
   }
   return (
-    <main className="workspace-shell">
-      <WorkspaceNav active="privacy" />
+    <ProductProviders>
+      <ProductShell>
       <section className="workspace control-page">
+        <SettingsSectionNav current="privacy" />
         <header className="workspace-header">
           <div>
             <p className="eyebrow">Data boundaries</p>
-            <h1>Privacy Console</h1>
+            <h1>Privacy</h1>
             <p>
               Inspect external model-call metadata and local retention posture. Prompts, responses,
               and provider keys are not shown here.
@@ -161,7 +164,6 @@ export default function PrivacyConsole() {
             </div>
           ) : (
             <div className="empty-control">
-              <span>◎</span>
               <p>
                 No external AI calls recorded. Deterministic matching never leaves this machine.
               </p>
@@ -169,6 +171,7 @@ export default function PrivacyConsole() {
           )}
         </section>
       </section>
-    </main>
+      </ProductShell>
+    </ProductProviders>
   );
 }

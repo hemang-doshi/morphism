@@ -2,8 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import type { ExternalCallPreview } from '@morphism/domain';
 import { api } from '../lib/api';
-import { WorkspaceNav } from '../workspace-nav';
+import { ProductProviders } from '@/features/shell/product-providers';
+import { ProductShell } from '@/features/shell/product-shell';
+import { SettingsSectionNav } from '@/features/settings/settings-section-nav';
 import { providerPayload, type ProviderKind } from './provider-form';
 
 type Provider = {
@@ -37,6 +40,7 @@ export default function ProviderSettings() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [pendingTest, setPendingTest] = useState<{ providerId: string; preview: ExternalCallPreview } | null>(null);
   const load = () =>
     Promise.all([
       api<Provider[]>('/api/v1/ai/providers'),
@@ -80,7 +84,24 @@ export default function ProviderSettings() {
     setError('');
     setNotice('');
     try {
-      await api(`/api/v1/ai/providers/${id}/test`, { method: 'POST' });
+      const preview = await api<ExternalCallPreview>(`/api/v1/ai/providers/${id}/test-preview`, { method: 'POST' });
+      setPendingTest({ providerId: id, preview });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Connection preview failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function confirmConnectionTest() {
+    if (!pendingTest) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api(`/api/v1/ai/providers/${pendingTest.providerId}/test`, {
+        method: 'POST',
+        body: JSON.stringify({ confirmationToken: pendingTest.preview.confirmationToken }),
+      });
+      setPendingTest(null);
       setNotice('Connection validated. No project data was sent.');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Connection test failed.');
@@ -89,9 +110,10 @@ export default function ProviderSettings() {
     }
   }
   return (
-    <main className="workspace-shell">
-      <WorkspaceNav active="settings" />
+    <ProductProviders>
+      <ProductShell>
       <section className="workspace control-page">
+        <SettingsSectionNav current="providers" />
         <header className="workspace-header">
           <div>
             <p className="eyebrow">Local control plane</p>
@@ -102,11 +124,11 @@ export default function ProviderSettings() {
             </p>
           </div>
           <div className="actions">
-            <a className="button secondary" href="/settings/team">
-              Team & roles
+            <a className="button secondary" href="/privacy">
+              Privacy &amp; AI history
             </a>
-            <a className="button secondary" href="/audit">
-              Audit timeline
+            <a className="button secondary" href="/settings/portability">
+              Portability &amp; support
             </a>
           </div>
         </header>
@@ -121,6 +143,22 @@ export default function ProviderSettings() {
             {notice}
           </div>
         )}
+        {pendingTest ? (
+          <div className="modal-backdrop" role="presentation">
+            <section className="modal" role="dialog" aria-modal="true" aria-labelledby="provider-test-confirmation">
+              <header><div><p className="eyebrow">Explicit external request</p><h2 id="provider-test-confirmation">Confirm provider connection test</h2></div></header>
+              <dl>
+                <div><dt>Environment</dt><dd>{pendingTest.preview.environment}</dd></div>
+                <div><dt>Method</dt><dd>{pendingTest.preview.method}</dd></div>
+                <div><dt>Endpoint</dt><dd>{pendingTest.preview.endpoint}</dd></div>
+                <div><dt>Credential</dt><dd>{pendingTest.preview.credentialLabel} · {pendingTest.preview.credentialStorage}</dd></div>
+                <div><dt>Payload</dt><dd><code>{JSON.stringify(pendingTest.preview.payload)}</code></dd></div>
+                <div><dt>Side effect</dt><dd>{pendingTest.preview.sideEffect}</dd></div>
+              </dl>
+              <footer className="actions"><button className="button secondary" onClick={() => setPendingTest(null)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => void confirmConnectionTest()}>Send verification request</button></footer>
+            </section>
+          </div>
+        ) : null}
         <section className="security-banner">
           <span className={security.retentionAvailable ? 'secure-dot' : 'warning-dot'} />
           <div>
@@ -295,16 +333,17 @@ export default function ProviderSettings() {
               ))
             ) : (
               <div className="empty-control">
-                <span>✦</span>
                 <p>
-                  Manual and deterministic mapping remain fully available. Add a provider only when
-                  you want model-assisted proposals.
+                  A verified BYOK provider is required to create or rebuild an Integration. Add a
+                  provider here, then verify the exact external request before any schema context is
+                  sent.
                 </p>
               </div>
             )}
           </section>
         </div>
       </section>
-    </main>
+      </ProductShell>
+    </ProductProviders>
   );
 }

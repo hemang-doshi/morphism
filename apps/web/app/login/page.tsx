@@ -4,7 +4,10 @@ import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { api } from '../lib/api';
-import { ThemeToggle } from '../theme-toggle';
+import { PreferencesControls } from '@/features/preferences/preferences-controls';
+import { ProductProviders } from '@/features/shell/product-providers';
+import { MorphismMark } from '@/features/shell/morphism-mark';
+import { safeNextPath } from './next';
 
 export default function LoginPage() {
   const [error, setError] = useState('');
@@ -20,7 +23,13 @@ export default function LoginPage() {
         method: 'POST',
         body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
       });
-      router.push('/dashboard');
+      const requestedNext = safeNextPath(new URLSearchParams(window.location.search).get('next'));
+      if (requestedNext) {
+        router.replace(requestedNext);
+      } else {
+        const onboarding = await api<{ nextRoute: string }>('/api/v1/onboarding/status');
+        router.replace(safeNextPath(onboarding.nextRoute) ?? '/integrations');
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Sign in failed.');
     } finally {
@@ -28,17 +37,14 @@ export default function LoginPage() {
     }
   }
   return (
-    <main className="login-shell">
+    <ProductProviders>
+      <main className="login-shell">
       <header>
         <a className="brand" href="/">
-          <span className="brand-mark">
-            <i />
-            <i />
-            <i />
-          </span>
+          <MorphismMark />
           <span>Morphism</span>
         </a>
-        <ThemeToggle />
+        <PreferencesControls collapsed />
       </header>
       <form className="login-card" onSubmit={(event) => void login(event)}>
         <p className="eyebrow">Team workspace</p>
@@ -64,6 +70,7 @@ export default function LoginPage() {
         <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         <a href="/settings/team">Return to team settings</a>
       </form>
-    </main>
+      </main>
+    </ProductProviders>
   );
 }

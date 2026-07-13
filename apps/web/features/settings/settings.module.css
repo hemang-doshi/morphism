@@ -1,0 +1,120 @@
+.page {
+  display: grid;
+  gap: 1.25rem;
+  width: min(100%, 76rem);
+  padding: clamp(1rem, 3vw, 2rem);
+  margin: 0 auto;
+}
+
+.sectionNav {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface-subtle);
+}
+
+.sectionNav a {
+  display: inline-flex;
+  min-height: 2.5rem;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-lg);
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  font-weight: 620;
+}
+
+.sectionNav a[data-current='true'] {
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: var(--shadow-surface);
+}
+
+.header p {
+  margin: 0 0 0.5rem;
+  color: var(--compiler);
+  font: 650 0.7rem/1 var(--font-geist-mono), monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.header h1,
+.card h2 {
+  margin: 0;
+}
+
+.header h1 {
+  font-size: clamp(1.75rem, 4vw, 2.5rem);
+  letter-spacing: -0.04em;
+}
+
+.header span,
+.card p {
+  color: var(--muted-foreground);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  box-shadow: var(--shadow-surface);
+}
+
+.card > svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--compiler);
+}
+
+.card label {
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.card select,
+.card input[type='file'] {
+  min-height: 2.5rem;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-lg);
+  color: var(--foreground);
+  background: var(--background);
+}
+
+.notice,
+.error {
+  margin: 0;
+  padding: 0.75rem;
+  border-radius: var(--radius-lg);
+}
+
+.notice {
+  color: var(--success-foreground);
+  background: var(--success-subtle);
+}
+
+.error {
+  color: var(--destructive-foreground);
+  background: var(--destructive-subtle);
+}
+
+@media (max-width: 46rem) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}

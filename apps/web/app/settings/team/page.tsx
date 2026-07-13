@@ -3,7 +3,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '../../lib/api';
-import { WorkspaceNav } from '../../workspace-nav';
+import { ProductProviders } from '@/features/shell/product-providers';
+import { ProductShell } from '@/features/shell/product-shell';
+import { SettingsSectionNav } from '@/features/settings/settings-section-nav';
 
 type Member = {
   id: string;
@@ -77,9 +79,10 @@ export default function TeamSettings() {
     }
   }
   return (
-    <main className="workspace-shell">
-      <WorkspaceNav active="settings" />
+    <ProductProviders>
+      <ProductShell>
       <section className="workspace governance-page">
+        <SettingsSectionNav current="workspace" />
         <header className="governance-hero">
           <div>
             <p className="breadcrumbs">
@@ -197,6 +200,7 @@ export default function TeamSettings() {
           </div>
         )}
       </section>
-    </main>
+      </ProductShell>
+    </ProductProviders>
   );
 }
