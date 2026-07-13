@@ -1,20 +1,39 @@
 import type { Metadata } from 'next';
+import { Geist, Geist_Mono } from 'next/font/google';
 import type { ReactNode } from 'react';
 
 import './styles.css';
-import { Geist } from 'next/font/google';
-import { cn } from '@/lib/utils';
+import { createPreferenceInitScript } from '@/features/preferences/preferences';
 
-const geist = Geist({ subsets: ['latin'], variable: '--font-sans' });
+const geistSans = Geist({ subsets: ['latin'], variable: '--font-geist-sans' });
+const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' });
 
 export const metadata: Metadata = {
-  title: 'Morphism · Local adapter compiler',
-  description: 'Compile partner files into deterministic, portable adapters—locally.',
+  title: {
+    default: 'Morphism · Integration compiler',
+    template: '%s · Morphism',
+  },
+  description:
+    'Build, verify, version, and ship production-ready TypeScript Integrations with local-first controls.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang="en" className={cn('font-sans', geist.variable)}>
+    <html
+      lang="en"
+      className={`${geistSans.variable} ${geistMono.variable}`}
+      data-morphism-foundation=""
+      data-theme-preference="system"
+      data-theme="light"
+      data-density="comfortable"
+      suppressHydrationWarning
+    >
+      <head>
+        <script
+          id="morphism-preferences"
+          dangerouslySetInnerHTML={{ __html: createPreferenceInitScript() }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );
