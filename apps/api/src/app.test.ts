@@ -542,7 +542,7 @@ describe('local API foundation', () => {
     };
     expect(preview.fields.map((field) => field.name)).toEqual(['price']);
     expect(preview.excluded.map((field) => field.name)).toEqual(['api_token', 'internal_note']);
-    expect(JSON.stringify(preview.outboundPayload)).not.toContain('sk_live');
+    expect(JSON.stringify(preview.outboundPayload)).not.toContain('fixture_payment_secret_not_real');
     const stale = await app.inject({
       method: 'POST',
       url: `/api/v1/adapters/${adapter.id}/suggestions/ai/run`,
