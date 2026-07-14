@@ -5,7 +5,8 @@ import { isAbsolute, relative, resolve } from 'node:path';
 
 import { contractChecksum } from '@morphism/governance';
 
-import { morphismHome, openDatabase } from './index.js';
+import { queryAll, queryGet, queryRun } from './client.js';
+import { morphismHome } from './index.js';
 import {
   appendAudit,
   appendAuditWith,
@@ -299,19 +300,13 @@ function normalizedRule(rule: IntegrationRuleRecord): Record<string, unknown> {
   };
 }
 
-function materializeRuleRevision(
-  sqlite: ReturnType<typeof openDatabase>['sqlite'],
-  integrationId: string,
+async function materializeRuleRevision(integrationId: string,
   rule: IntegrationRuleRecord,
-): string {
-  const active = sqlite
-    .prepare(
-      `SELECT cv.id,cv.status,cv.contract_json
+): Promise<string> {
+  const active = await queryGet(`SELECT cv.id,cv.status,cv.contract_json
        FROM adapters adapter
        JOIN contract_versions cv ON cv.id=adapter.active_draft_version_id
-       WHERE adapter.id=?`,
-    )
-    .get(integrationId) as
+       WHERE adapter.id=?`, [integrationId]) as
     | { id: string; status: string; contract_json: string }
     | undefined;
   if (!active) throw new Error('Integration not found.');
@@ -365,78 +360,54 @@ function materializeRuleRevision(
     });
   }
 
-  sqlite
-    .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
-    .run(JSON.stringify(contract), active.id);
-  sqlite.prepare('UPDATE adapters SET updated_at=? WHERE id=?').run(rule.updatedAt, integrationId);
-  sqlite
-    .prepare(
-      'INSERT INTO integration_rule_snapshots(id,contract_version_id,rule_id,rule_revision,normalized_json,created_at) VALUES (?,?,?,?,?,?)',
-    )
-    .run(
-      identifier('irs'),
+  await queryRun('UPDATE contract_versions SET contract_json=? WHERE id=?', [JSON.stringify(contract), active.id]);
+  await queryRun('UPDATE adapters SET updated_at=? WHERE id=?', [rule.updatedAt, integrationId]);
+  await queryRun('INSERT INTO integration_rule_snapshots(id,contract_version_id,rule_id,rule_revision,normalized_json,created_at) VALUES (?,?,?,?,?,?)', [identifier('irs'),
       active.id,
       rule.id,
       rule.revision,
       JSON.stringify(normalizedRule(rule)),
-      rule.updatedAt,
-    );
+      rule.updatedAt,]);
   return active.id;
 }
 
-export function getIntegrationRule(
+export async function getIntegrationRule(
   integrationId: string,
   ruleId: string,
-): IntegrationRuleRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationRuleRecord | undefined> {
   try {
-    const row = sqlite
-      .prepare('SELECT * FROM integration_rules WHERE integration_id=? AND id=?')
-      .get(integrationId, ruleId) as Record<string, unknown> | undefined;
+    const row = await queryGet('SELECT * FROM integration_rules WHERE integration_id=? AND id=?', [integrationId, ruleId]) as Record<string, unknown> | undefined;
     return row ? mapIntegrationRule(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listIntegrationRules(
+export async function listIntegrationRules(
   integrationId: string,
   options: { includeArchived?: boolean } = {},
-): IntegrationRuleRecord[] {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationRuleRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          `SELECT * FROM integration_rules WHERE integration_id=? ${
+      await queryAll(`SELECT * FROM integration_rules WHERE integration_id=? ${
             options.includeArchived ? '' : "AND status<>'archived'"
-          } ORDER BY created_at,id`,
-        )
-        .all(integrationId) as Record<string, unknown>[]
+          } ORDER BY created_at,id`, [integrationId]) as Record<string, unknown>[]
     ).map(mapIntegrationRule);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listIntegrationRuleSnapshots(
+export async function listIntegrationRuleSnapshots(
   contractVersionId: string,
-): IntegrationRuleSnapshotRecord[] {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationRuleSnapshotRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          'SELECT * FROM integration_rule_snapshots WHERE contract_version_id=? ORDER BY created_at,id',
-        )
-        .all(contractVersionId) as Record<string, unknown>[]
+      await queryAll('SELECT * FROM integration_rule_snapshots WHERE contract_version_id=? ORDER BY created_at,id', [contractVersionId]) as Record<string, unknown>[]
     ).map(mapIntegrationRuleSnapshot);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createIntegrationRule(input: {
+export async function createIntegrationRule(input: {
   integrationId: string;
   naturalLanguage: string;
   structured: IntegrationRuleStructured | null;
@@ -444,20 +415,13 @@ export function createIntegrationRule(input: {
   origin?: IntegrationRuleRecord['origin'];
   sourceDecisionId?: string;
   actorId?: string;
-}): IntegrationRuleRecord | undefined {
-  const { sqlite } = openDatabase();
+}): Promise<IntegrationRuleRecord | undefined> {
   const ruleId = identifier('irl');
   const createdAt = timestamp();
   try {
-    if (!sqlite.prepare('SELECT id FROM adapters WHERE id=?').get(input.integrationId))
+    if (!await queryGet('SELECT id FROM adapters WHERE id=?', [input.integrationId]))
       return undefined;
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        'INSERT INTO integration_rules(id,integration_id,natural_language,structured_json,status,origin,source_decision_id,revision,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      )
-      .run(
-        ruleId,
+    await queryRun('INSERT INTO integration_rules(id,integration_id,natural_language,structured_json,status,origin,source_decision_id,revision,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [ruleId,
         input.integrationId,
         input.naturalLanguage,
         input.structured === null ? null : JSON.stringify(input.structured),
@@ -467,18 +431,15 @@ export function createIntegrationRule(input: {
         1,
         input.actorId ?? 'usr_local',
         createdAt,
-        createdAt,
-      );
+        createdAt,]);
     const rule = mapIntegrationRule(
-      sqlite.prepare('SELECT * FROM integration_rules WHERE id=?').get(ruleId) as Record<
+      await queryGet('SELECT * FROM integration_rules WHERE id=?', [ruleId]) as Record<
         string,
         unknown
       >,
     );
-    const contractVersionId = materializeRuleRevision(sqlite, input.integrationId, rule);
-    appendAuditWith(
-      sqlite,
-      'integration.rule_created',
+    const contractVersionId = await materializeRuleRevision(input.integrationId, rule);
+    await appendAuditWith('integration.rule_created',
       'integration_rule',
       ruleId,
       {
@@ -489,17 +450,10 @@ export function createIntegrationRule(input: {
       },
       input.actorId ?? 'usr_local',
     );
-    sqlite.exec('COMMIT');
     return rule;
   } catch (error) {
-    try {
-      sqlite.exec('ROLLBACK');
-    } catch {
-      // No transaction was active.
-    }
+    await queryRun('DELETE FROM integration_rules WHERE id=?', [ruleId]);
     throw error;
-  } finally {
-    sqlite.close();
   }
 }
 
@@ -508,7 +462,7 @@ export type UpdateIntegrationRuleResult =
   | { kind: 'conflict'; current: IntegrationRuleRecord }
   | { kind: 'updated'; value: IntegrationRuleRecord };
 
-export function updateIntegrationRule(input: {
+export async function updateIntegrationRule(input: {
   integrationId: string;
   ruleId: string;
   expectedRevision: number;
@@ -516,42 +470,31 @@ export function updateIntegrationRule(input: {
   structured: IntegrationRuleStructured | null;
   status: IntegrationRuleRecord['status'];
   actorId?: string;
-}): UpdateIntegrationRuleResult {
-  const current = getIntegrationRule(input.integrationId, input.ruleId);
+}): Promise<UpdateIntegrationRuleResult> {
+  const current = await getIntegrationRule(input.integrationId, input.ruleId);
   if (!current) return { kind: 'not_found' };
   if (current.revision !== input.expectedRevision) return { kind: 'conflict', current };
-  const { sqlite } = openDatabase();
   const updatedAt = timestamp();
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const update = sqlite
-      .prepare(
-        'UPDATE integration_rules SET natural_language=?,structured_json=?,status=?,revision=revision+1,updated_at=? WHERE integration_id=? AND id=? AND revision=?',
-      )
-      .run(
-        input.naturalLanguage,
+    const update = await queryRun('UPDATE integration_rules SET natural_language=?,structured_json=?,status=?,revision=revision+1,updated_at=? WHERE integration_id=? AND id=? AND revision=?', [input.naturalLanguage,
         input.structured === null ? null : JSON.stringify(input.structured),
         input.status,
         updatedAt,
         input.integrationId,
         input.ruleId,
-        input.expectedRevision,
-      );
+        input.expectedRevision,]);
     if (!update.changes) {
-      sqlite.exec('ROLLBACK');
-      const latest = getIntegrationRule(input.integrationId, input.ruleId);
+      const latest = await getIntegrationRule(input.integrationId, input.ruleId);
       return latest ? { kind: 'conflict', current: latest } : { kind: 'not_found' };
     }
     const value = mapIntegrationRule(
-      sqlite.prepare('SELECT * FROM integration_rules WHERE id=?').get(input.ruleId) as Record<
+      await queryGet('SELECT * FROM integration_rules WHERE id=?', [input.ruleId]) as Record<
         string,
         unknown
       >,
     );
-    const contractVersionId = materializeRuleRevision(sqlite, input.integrationId, value);
-    appendAuditWith(
-      sqlite,
-      'integration.rule_updated',
+    const contractVersionId = await materializeRuleRevision(input.integrationId, value);
+    await appendAuditWith('integration.rule_updated',
       'integration_rule',
       input.ruleId,
       {
@@ -562,17 +505,22 @@ export function updateIntegrationRule(input: {
       },
       input.actorId ?? 'usr_local',
     );
-    sqlite.exec('COMMIT');
     return { kind: 'updated', value };
   } catch (error) {
-    try {
-      sqlite.exec('ROLLBACK');
-    } catch {
-      // No transaction was active.
+    if (current) {
+      await queryRun(
+        'UPDATE integration_rules SET natural_language=?,structured_json=?,status=?,revision=?,updated_at=? WHERE id=?',
+        [
+          current.naturalLanguage,
+          current.structured === null ? null : JSON.stringify(current.structured),
+          current.status,
+          current.revision,
+          current.updatedAt,
+          input.ruleId,
+        ],
+      );
     }
     throw error;
-  } finally {
-    sqlite.close();
   }
 }
 
@@ -581,71 +529,59 @@ export type DeleteIntegrationRuleResult =
   | { kind: 'immutable'; current: IntegrationRuleRecord }
   | { kind: 'deleted' };
 
-export function deleteIntegrationRule(
+export async function deleteIntegrationRule(
   integrationId: string,
   ruleId: string,
   actorId = 'usr_local',
-): DeleteIntegrationRuleResult {
-  const { sqlite } = openDatabase();
+): Promise<DeleteIntegrationRuleResult> {
+  let current: IntegrationRuleRecord | undefined;
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const row = sqlite
-      .prepare('SELECT * FROM integration_rules WHERE integration_id=? AND id=?')
-      .get(integrationId, ruleId) as Record<string, unknown> | undefined;
+    const row = await queryGet('SELECT * FROM integration_rules WHERE integration_id=? AND id=?', [integrationId, ruleId]) as Record<string, unknown> | undefined;
     if (!row) {
-      sqlite.exec('ROLLBACK');
       return { kind: 'not_found' };
     }
-    const current = mapIntegrationRule(row);
+    current = mapIntegrationRule(row);
     if (!['draft', 'needs_confirmation'].includes(current.status)) {
-      sqlite.exec('ROLLBACK');
       return { kind: 'immutable', current };
     }
-    const deleted = sqlite
-      .prepare(
-        "DELETE FROM integration_rules WHERE integration_id=? AND id=? AND status IN ('draft','needs_confirmation')",
-      )
-      .run(integrationId, ruleId);
+    const deleted = await queryRun("DELETE FROM integration_rules WHERE integration_id=? AND id=? AND status IN ('draft','needs_confirmation')", [integrationId, ruleId]);
     if (!deleted.changes) {
-      const latest = sqlite
-        .prepare('SELECT * FROM integration_rules WHERE integration_id=? AND id=?')
-        .get(integrationId, ruleId) as Record<string, unknown> | undefined;
-      sqlite.exec('ROLLBACK');
+      const latest = await queryGet('SELECT * FROM integration_rules WHERE integration_id=? AND id=?', [integrationId, ruleId]) as Record<string, unknown> | undefined;
       return latest
         ? { kind: 'immutable', current: mapIntegrationRule(latest) }
         : { kind: 'not_found' };
     }
-    appendAuditWith(
-      sqlite,
-      'integration.rule_deleted',
+    await appendAuditWith('integration.rule_deleted',
       'integration_rule',
       ruleId,
       { integrationId, revision: current.revision },
       actorId,
     );
-    sqlite.exec('COMMIT');
     return { kind: 'deleted' };
   } catch (error) {
-    try {
-      sqlite.exec('ROLLBACK');
-    } catch {
-      // No transaction was active.
+    if (current) {
+      await queryRun('INSERT INTO integration_rules(id,integration_id,natural_language,structured_json,status,origin,source_decision_id,revision,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [
+        current.id,
+        current.integrationId,
+        current.naturalLanguage,
+        current.structured === null ? null : JSON.stringify(current.structured),
+        current.status,
+        current.origin,
+        current.sourceDecisionId,
+        current.revision,
+        current.createdBy,
+        current.createdAt,
+        current.updatedAt,
+      ]);
     }
     throw error;
-  } finally {
-    sqlite.close();
   }
 }
 
-function activeContractIdentity(
-  sqlite: ReturnType<typeof openDatabase>['sqlite'],
+async function activeContractIdentity(
   integrationId: string,
-): { id: string; checksum: string } | undefined {
-  const row = sqlite
-    .prepare(
-      'SELECT cv.id,cv.contract_json FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=?',
-    )
-    .get(integrationId) as { id: string; contract_json: string } | undefined;
+): Promise< { id: string; checksum: string } | undefined> {
+  const row = await queryGet('SELECT cv.id,cv.contract_json FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=?', [integrationId]) as { id: string; contract_json: string } | undefined;
   if (!row) return undefined;
   return {
     id: row.id,
@@ -687,28 +623,22 @@ function mergeAIProvenance(
   };
 }
 
-export function appendIntegrationAIProvenance(
+export async function appendIntegrationAIProvenance(
   integrationId: string,
   provenance: IntegrationAIProvenanceRecord,
   actorId = 'usr_local',
-): boolean {
+): Promise<boolean> {
   const fingerprint = /^sha256:[a-f0-9]{64}$/;
   if (
     !fingerprint.test(provenance.contextFingerprint) ||
     !fingerprint.test(provenance.responseFingerprint)
   )
     throw new Error('Integration AI provenance fingerprints are invalid.');
-  const { sqlite } = openDatabase();
   const updatedAt = timestamp();
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const row = sqlite
-      .prepare(
-        `SELECT a.active_draft_version_id,cv.status,cv.contract_json
+    const row = await queryGet(`SELECT a.active_draft_version_id,cv.status,cv.contract_json
          FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id
-         WHERE a.id=?`,
-      )
-      .get(integrationId) as
+         WHERE a.id=?`, [integrationId]) as
       | { active_draft_version_id: string; status: string; contract_json: string }
       | undefined;
     if (!row) return false;
@@ -716,13 +646,9 @@ export function appendIntegrationAIProvenance(
       throw new Error('AI provenance can be added only to the active draft.');
     const contract = JSON.parse(row.contract_json) as Record<string, unknown>;
     mergeAIProvenance(contract, provenance);
-    sqlite
-      .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
-      .run(JSON.stringify(contract), row.active_draft_version_id);
-    sqlite.prepare('UPDATE adapters SET updated_at=? WHERE id=?').run(updatedAt, integrationId);
-    appendAuditWith(
-      sqlite,
-      'integration.ai_provenance_recorded',
+    await queryRun('UPDATE contract_versions SET contract_json=? WHERE id=?', [JSON.stringify(contract), row.active_draft_version_id]);
+    await queryRun('UPDATE adapters SET updated_at=? WHERE id=?', [updatedAt, integrationId]);
+    await appendAuditWith('integration.ai_provenance_recorded',
       'contract_version',
       row.active_draft_version_id,
       {
@@ -735,21 +661,18 @@ export function appendIntegrationAIProvenance(
       },
       actorId,
     );
-    sqlite.exec('COMMIT');
     return true;
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       // No transaction was active.
     }
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function applyIntegrationBuildResult(input: {
+export async function applyIntegrationBuildResult(input: {
   integrationId: string;
   taskId: string;
   expectedDraftChecksum: string;
@@ -757,7 +680,7 @@ export function applyIntegrationBuildResult(input: {
   clarifications: IntegrationBuildClarification[];
   provenance: IntegrationAIProvenanceRecord;
   actorId?: string;
-}): ApplyIntegrationBuildResult {
+}): Promise<ApplyIntegrationBuildResult> {
   assertUniqueIntegrationBuildArtifacts(input.proposals, input.clarifications);
   const fingerprint = /^sha256:[a-f0-9]{64}$/;
   if (
@@ -766,34 +689,22 @@ export function applyIntegrationBuildResult(input: {
     !fingerprint.test(input.provenance.responseFingerprint)
   )
     throw new Error('Integration build fingerprints are invalid.');
-  const { sqlite } = openDatabase();
   const updatedAt = timestamp();
   const actorId = input.actorId ?? 'usr_local';
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const row = sqlite
-      .prepare(
-        `SELECT a.active_draft_version_id,cv.status,cv.contract_json
+    const row = await queryGet(`SELECT a.active_draft_version_id,cv.status,cv.contract_json
          FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id
-         WHERE a.id=?`,
-      )
-      .get(input.integrationId) as
+         WHERE a.id=?`, [input.integrationId]) as
       | { active_draft_version_id: string; status: string; contract_json: string }
       | undefined;
     if (!row) {
-      sqlite.exec('ROLLBACK');
       return { kind: 'not_found' };
     }
     if (!['draft', 'in_review'].includes(row.status))
       throw new Error('A build can be applied only to the active draft.');
-    const alreadyApplied = sqlite
-      .prepare(
-        "SELECT id FROM audit_events WHERE action='integration.build_applied' AND subject_type='ai_analysis_task' AND subject_id=? LIMIT 1",
-      )
-      .get(input.taskId);
+    const alreadyApplied = await queryGet("SELECT id FROM audit_events WHERE action='integration.build_applied' AND subject_type='ai_analysis_task' AND subject_id=? LIMIT 1", [input.taskId]);
     if (alreadyApplied) {
       const contract = JSON.parse(row.contract_json) as Record<string, unknown>;
-      sqlite.exec('ROLLBACK');
       return {
         kind: 'already_applied',
         draftChecksum: contractChecksum(contract),
@@ -804,7 +715,6 @@ export function applyIntegrationBuildResult(input: {
     const contract = JSON.parse(row.contract_json) as Record<string, unknown>;
     const currentDraftChecksum = contractChecksum(contract);
     if (currentDraftChecksum !== input.expectedDraftChecksum) {
-      sqlite.exec('ROLLBACK');
       return { kind: 'conflict', currentDraftChecksum };
     }
     const currentMappings = Array.isArray(contract.mappings)
@@ -828,17 +738,10 @@ export function applyIntegrationBuildResult(input: {
       ...proposals,
     ];
     mergeAIProvenance(contract, input.provenance);
-    sqlite
-      .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
-      .run(JSON.stringify(contract), row.active_draft_version_id);
+    await queryRun('UPDATE contract_versions SET contract_json=? WHERE id=?', [JSON.stringify(contract), row.active_draft_version_id]);
     for (const clarification of input.clarifications) {
       const clarificationId = identifier('clr');
-      sqlite
-        .prepare(
-          "INSERT INTO clarification_items(id,contract_version_id,mapping_rule_id,question,reason,context_json,response_schema_json,sensitivity,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,'internal','open',?,?)",
-        )
-        .run(
-          clarificationId,
+      await queryRun("INSERT INTO clarification_items(id,contract_version_id,mapping_rule_id,question,reason,context_json,response_schema_json,sensitivity,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,'internal','open',?,?)", [clarificationId,
           row.active_draft_version_id,
           clarification.id,
           clarification.question,
@@ -846,11 +749,8 @@ export function applyIntegrationBuildResult(input: {
           JSON.stringify({ targets: clarification.targets, sources: clarification.sources }),
           JSON.stringify({ type: 'string' }),
           actorId,
-          updatedAt,
-        );
-      appendAuditWith(
-        sqlite,
-        'clarification.created',
+          updatedAt,]);
+      await appendAuditWith('clarification.created',
         'clarification',
         clarificationId,
         {
@@ -861,16 +761,10 @@ export function applyIntegrationBuildResult(input: {
         actorId,
       );
     }
-    sqlite
-      .prepare(
-        "UPDATE integration_creation_drafts SET current_step='build',updated_at=?,completed_at=COALESCE(completed_at,?) WHERE integration_id=?",
-      )
-      .run(updatedAt, updatedAt, input.integrationId);
-    sqlite.prepare('UPDATE adapters SET updated_at=? WHERE id=?').run(updatedAt, input.integrationId);
+    await queryRun("UPDATE integration_creation_drafts SET current_step='build',updated_at=?,completed_at=COALESCE(completed_at,?) WHERE integration_id=?", [updatedAt, updatedAt, input.integrationId]);
+    await queryRun('UPDATE adapters SET updated_at=? WHERE id=?', [updatedAt, input.integrationId]);
     const draftChecksum = contractChecksum(contract);
-    appendAuditWith(
-      sqlite,
-      'integration.build_applied',
+    await appendAuditWith('integration.build_applied',
       'ai_analysis_task',
       input.taskId,
       {
@@ -886,9 +780,7 @@ export function applyIntegrationBuildResult(input: {
     );
     for (const proposal of proposals) {
       if (proposal.status !== 'approved' || proposal.locked !== true) continue;
-      appendAuditWith(
-        sqlite,
-        'mapping.routine_system_applied',
+      await appendAuditWith('mapping.routine_system_applied',
         'contract_version',
         row.active_draft_version_id,
         {
@@ -899,7 +791,6 @@ export function applyIntegrationBuildResult(input: {
         actorId,
       );
     }
-    sqlite.exec('COMMIT');
     return {
       kind: 'applied',
       draftChecksum,
@@ -908,14 +799,12 @@ export function applyIntegrationBuildResult(input: {
     };
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       // No transaction was active.
     }
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 function assertUniqueIntegrationBuildArtifacts(
@@ -946,87 +835,61 @@ function uniqueBuildValues<T extends Record<string, unknown>>(
   return values;
 }
 
-function defaultIntegrationProjectId(): string {
-  const { sqlite } = openDatabase();
+async function defaultIntegrationProjectId(): Promise<string> {
   try {
-    const existing = sqlite
-      .prepare("SELECT value FROM system_state WHERE key='default_integration_project_id'")
-      .get() as { value: string } | undefined;
-    if (existing && sqlite.prepare('SELECT id FROM projects WHERE id=?').get(existing.value))
+    const existing = await queryGet("SELECT value FROM system_state WHERE key='default_integration_project_id'", []) as { value: string } | undefined;
+    if (existing && await queryGet('SELECT id FROM projects WHERE id=?', [existing.value]))
       return existing.value;
   } finally {
-    sqlite.close();
-  }
+    }
 
-  const project = createProject({
+  const project = await createProject({
     name: 'Integrations',
     description: 'Internal collection for the default Integration workspace.',
   });
-  const database = openDatabase();
   try {
-    database.sqlite
-      .prepare(
-        "INSERT INTO system_state(key,value,updated_at) VALUES ('default_integration_project_id',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-      )
-      .run(project.id, timestamp());
+    await queryRun("INSERT INTO system_state(key,value,updated_at) VALUES ('default_integration_project_id',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", [project.id, timestamp()]);
   } finally {
-    database.sqlite.close();
-  }
+    }
   return project.id;
 }
 
-export function createIntegration(input: {
+export async function createIntegration(input: {
   name: string;
   purpose?: string;
   goal?: string;
   projectId?: string;
   actorId?: string;
-}): IntegrationRecord {
-  const projectId = input.projectId ?? defaultIntegrationProjectId();
-  if (!getProject(projectId)) throw new Error('Collection project not found.');
-  const adapter = createAdapter(projectId, {
+}): Promise<IntegrationRecord> {
+  const projectId = input.projectId ?? await defaultIntegrationProjectId();
+  if (!await getProject(projectId)) throw new Error('Collection project not found.');
+  const adapter = await createAdapter(projectId, {
     name: input.name,
     description: input.purpose ?? '',
   }, input.actorId ?? 'usr_local');
   if (!adapter) throw new Error('Integration could not be created.');
   const createdAt = timestamp();
-  const database = openDatabase();
   try {
-    database.sqlite.exec('BEGIN IMMEDIATE');
-    database.sqlite
-      .prepare(
-        "INSERT INTO integration_metadata(integration_id,status,setup_completed,created_at,updated_at) VALUES (?,'active',0,?,?)",
-      )
-      .run(adapter.id, createdAt, createdAt);
-    database.sqlite
-      .prepare(
-        "INSERT INTO integration_creation_drafts(id,integration_id,goal,context_rules_json,current_step,created_at,updated_at) VALUES (?,?,?,'[]','intent',?,?)",
-      )
-      .run(identifier('icd'), adapter.id, input.goal ?? '', createdAt, createdAt);
-    database.sqlite.exec('COMMIT');
-  } catch (error) {
-    database.sqlite.exec('ROLLBACK');
+    await queryRun("INSERT INTO integration_metadata(integration_id,status,setup_completed,created_at,updated_at) VALUES (?,'active',0,?,?)", [adapter.id, createdAt, createdAt]);
+    await queryRun("INSERT INTO integration_creation_drafts(id,integration_id,goal,context_rules_json,current_step,created_at,updated_at) VALUES (?,?,?,'[]','intent',?,?)", [identifier('icd'), adapter.id, input.goal ?? '', createdAt, createdAt]);
+    } catch (error) {
     throw error;
   } finally {
-    database.sqlite.close();
-  }
-  appendAudit(
+    }
+  await appendAudit(
     'integration.created',
     'adapter',
     adapter.id,
     { projectId, name: input.name },
     input.actorId ?? 'usr_local',
   );
-  return getIntegrationRecord(adapter.id)!;
+  return (await getIntegrationRecord(adapter.id))!;
 }
 
-export function listIntegrationRecords(includeArchived = false): IntegrationRecord[] {
-  const { sqlite } = openDatabase();
+export async function listIntegrationRecords(includeArchived = false): Promise<IntegrationRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          `SELECT a.*,p.name collection_name,
+      await queryAll(`SELECT a.*,p.name collection_name,
             CASE WHEN p.status='archived' THEN 'archived' ELSE COALESCE(im.status,'active') END integration_status,
             COALESCE(im.setup_completed,CASE WHEN cv.target_schema_id IS NOT NULL AND EXISTS(SELECT 1 FROM source_artifacts s WHERE s.adapter_id=a.id AND s.status='ready') THEN 1 ELSE 0 END) setup_completed,
             COALESCE(im.archived_at,p.archived_at) archived_at
@@ -1035,21 +898,15 @@ export function listIntegrationRecords(includeArchived = false): IntegrationReco
            LEFT JOIN contract_versions cv ON cv.id=a.active_draft_version_id
            LEFT JOIN integration_metadata im ON im.integration_id=a.id
            WHERE p.organisation_id='org_local' ${includeArchived ? '' : "AND p.status='active' AND COALESCE(im.status,'active')='active'"}
-           ORDER BY a.updated_at DESC,a.id DESC`,
-        )
-        .all() as Record<string, unknown>[]
+           ORDER BY a.updated_at DESC,a.id DESC`, []) as Record<string, unknown>[]
     ).map(mapIntegration);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listIntegrationPresentationSnapshots(): IntegrationPresentationSnapshot[] {
-  const { sqlite } = openDatabase();
+export async function listIntegrationPresentationSnapshots(): Promise<IntegrationPresentationSnapshot[]> {
   try {
-    const rows = sqlite
-      .prepare(
-        `SELECT a.*,p.name collection_name,
+    const rows = await queryAll(`SELECT a.*,p.name collection_name,
           CASE WHEN p.status='archived' THEN 'archived' ELSE COALESCE(im.status,'active') END integration_status,
           COALESCE(im.setup_completed,0) setup_completed,
           COALESCE(im.archived_at,p.archived_at) archived_at,
@@ -1100,9 +957,7 @@ export function listIntegrationPresentationSnapshots(): IntegrationPresentationS
          )
          LEFT JOIN target_schemas target ON target.id=active.target_schema_id
          WHERE p.organisation_id='org_local'
-         ORDER BY a.updated_at DESC,a.id DESC`,
-      )
-      .all() as Record<string, unknown>[];
+         ORDER BY a.updated_at DESC,a.id DESC`, []) as Record<string, unknown>[];
     const activeIdentities = new Map(
       rows.map((row) => {
         const draft = JSON.parse(String(row.active_contract_json)) as Record<string, unknown>;
@@ -1112,14 +967,10 @@ export function listIntegrationPresentationSnapshots(): IntegrationPresentationS
         ] as const;
       }),
     );
-    const verificationRows = sqlite
-      .prepare(
-        `SELECT run.* FROM integration_verification_runs run
+    const verificationRows = await queryAll(`SELECT run.* FROM integration_verification_runs run
          JOIN adapters a ON a.id=run.integration_id
          WHERE run.contract_version_id=a.active_draft_version_id
-         ORDER BY run.created_at DESC,run.id DESC`,
-      )
-      .all() as Record<string, unknown>[];
+         ORDER BY run.created_at DESC,run.id DESC`, []) as Record<string, unknown>[];
     const currentRuns = new Map<string, Record<string, unknown>[]>();
     for (const run of verificationRows) {
       const integrationId = String(run.integration_id);
@@ -1182,53 +1033,33 @@ export function listIntegrationPresentationSnapshots(): IntegrationPresentationS
       };
     });
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function getIntegrationRecord(integrationId: string): IntegrationRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getIntegrationRecord(integrationId: string): Promise<IntegrationRecord | undefined> {
   try {
-    const row = sqlite
-      .prepare(
-        `SELECT a.*,p.name collection_name,
+    const row = await queryGet(`SELECT a.*,p.name collection_name,
           CASE WHEN p.status='archived' THEN 'archived' ELSE COALESCE(im.status,'active') END integration_status,
           COALESCE(im.setup_completed,CASE WHEN cv.target_schema_id IS NOT NULL AND EXISTS(SELECT 1 FROM source_artifacts s WHERE s.adapter_id=a.id AND s.status='ready') THEN 1 ELSE 0 END) setup_completed,
           COALESCE(im.archived_at,p.archived_at) archived_at
          FROM adapters a JOIN projects p ON p.id=a.project_id
          LEFT JOIN contract_versions cv ON cv.id=a.active_draft_version_id
-         LEFT JOIN integration_metadata im ON im.integration_id=a.id WHERE a.id=?`,
-      )
-      .get(integrationId) as Record<string, unknown> | undefined;
+         LEFT JOIN integration_metadata im ON im.integration_id=a.id WHERE a.id=?`, [integrationId]) as Record<string, unknown> | undefined;
     return row ? mapIntegration(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function getIntegrationOperationalFacts(
+export async function getIntegrationOperationalFacts(
   integrationId: string,
-): IntegrationOperationalFacts {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationOperationalFacts> {
   try {
-    const current = activeContractIdentity(sqlite, integrationId);
-    const active = sqlite
-      .prepare(
-        "SELECT COUNT(*) count FROM ai_analysis_tasks WHERE adapter_id=? AND status IN ('queued','preparing_context','analyzing','retrying')",
-      )
-      .get(integrationId) as { count: number };
-    const latestLocal = sqlite
-      .prepare(
-        "SELECT status,summary_json,completed_at FROM integration_verification_runs WHERE integration_id=? AND contract_version_id=? AND contract_checksum=? AND kind='local' ORDER BY created_at DESC,id DESC LIMIT 1",
-      )
-      .get(integrationId, current?.id ?? '', current?.checksum ?? '') as
+    const current = await activeContractIdentity(integrationId);
+    const active = await queryGet("SELECT COUNT(*) count FROM ai_analysis_tasks WHERE adapter_id=? AND status IN ('queued','preparing_context','analyzing','retrying')", [integrationId]) as { count: number };
+    const latestLocal = await queryGet("SELECT status,summary_json,completed_at FROM integration_verification_runs WHERE integration_id=? AND contract_version_id=? AND contract_checksum=? AND kind='local' ORDER BY created_at DESC,id DESC LIMIT 1", [integrationId, current?.id ?? '', current?.checksum ?? '']) as
       | { status: string; summary_json: string; completed_at: string | null }
       | undefined;
-    const lastPassed = sqlite
-      .prepare(
-        "SELECT completed_at FROM integration_verification_runs WHERE integration_id=? AND contract_version_id=? AND contract_checksum=? AND status='passed' ORDER BY completed_at DESC,id DESC LIMIT 1",
-      )
-      .get(integrationId, current?.id ?? '', current?.checksum ?? '') as
+    const lastPassed = await queryGet("SELECT completed_at FROM integration_verification_runs WHERE integration_id=? AND contract_version_id=? AND contract_checksum=? AND status='passed' ORDER BY completed_at DESC,id DESC LIMIT 1", [integrationId, current?.id ?? '', current?.checksum ?? '']) as
       | { completed_at: string | null }
       | undefined;
     return {
@@ -1237,32 +1068,25 @@ export function getIntegrationOperationalFacts(
       lastVerifiedAt: lastPassed?.completed_at ?? null,
     };
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createIntegrationVerificationRun(input: {
+export async function createIntegrationVerificationRun(input: {
   integrationId: string;
   kind: IntegrationVerificationRunRecord['kind'];
   environment?: NonNullable<IntegrationVerificationRunRecord['environment']>;
   status?: IntegrationVerificationRunRecord['status'];
   summary?: Record<string, unknown>;
   actorId?: string;
-}): IntegrationVerificationRunRecord | undefined {
-  const { sqlite } = openDatabase();
+}): Promise<IntegrationVerificationRunRecord | undefined> {
   const runId = identifier('ivr');
   const createdAt = timestamp();
   const status = input.status ?? 'queued';
   let created: IntegrationVerificationRunRecord | undefined;
   try {
-    const current = activeContractIdentity(sqlite, input.integrationId);
+    const current = await activeContractIdentity(input.integrationId);
     if (!current) return undefined;
-    sqlite
-      .prepare(
-        'INSERT INTO integration_verification_runs(id,integration_id,contract_version_id,contract_checksum,kind,environment,status,summary_json,created_by,created_at,updated_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      )
-      .run(
-        runId,
+    await queryRun('INSERT INTO integration_verification_runs(id,integration_id,contract_version_id,contract_checksum,kind,environment,status,summary_json,created_by,created_at,updated_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', [runId,
         input.integrationId,
         current.id,
         current.checksum,
@@ -1273,18 +1097,16 @@ export function createIntegrationVerificationRun(input: {
         input.actorId ?? 'usr_local',
         createdAt,
         createdAt,
-        ['passed', 'failed', 'cancelled'].includes(status) ? createdAt : null,
-      );
+        ['passed', 'failed', 'cancelled'].includes(status) ? createdAt : null,]);
     created = mapVerificationRun(
-      sqlite.prepare('SELECT * FROM integration_verification_runs WHERE id=?').get(runId) as Record<
+      await queryGet('SELECT * FROM integration_verification_runs WHERE id=?', [runId]) as Record<
         string,
         unknown
       >,
     );
   } finally {
-    sqlite.close();
-  }
-  appendAudit(
+    }
+  await appendAudit(
     `integration.verification_${status}`,
     'integration_verification_run',
     runId,
@@ -1294,46 +1116,36 @@ export function createIntegrationVerificationRun(input: {
   return created;
 }
 
-export function updateIntegrationVerificationRun(
+export async function updateIntegrationVerificationRun(
   runId: string,
   input: {
     status: IntegrationVerificationRunRecord['status'];
     summary?: Record<string, unknown>;
   },
   actorId = 'usr_local',
-): IntegrationVerificationRunRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationVerificationRunRecord | undefined> {
   const updatedAt = timestamp();
   let updated: IntegrationVerificationRunRecord | undefined;
   try {
-    const existing = sqlite
-      .prepare('SELECT * FROM integration_verification_runs WHERE id=?')
-      .get(runId) as Record<string, unknown> | undefined;
+    const existing = await queryGet('SELECT * FROM integration_verification_runs WHERE id=?', [runId]) as Record<string, unknown> | undefined;
     if (!existing) return undefined;
-    sqlite
-      .prepare(
-        'UPDATE integration_verification_runs SET status=?,summary_json=?,updated_at=?,completed_at=? WHERE id=?',
-      )
-      .run(
-        input.status,
+    await queryRun('UPDATE integration_verification_runs SET status=?,summary_json=?,updated_at=?,completed_at=? WHERE id=?', [input.status,
         JSON.stringify(
           input.summary ??
             (JSON.parse(String(existing.summary_json)) as Record<string, unknown>),
         ),
         updatedAt,
         ['passed', 'failed', 'cancelled'].includes(input.status) ? updatedAt : null,
-        runId,
-      );
+        runId,]);
     updated = mapVerificationRun(
-      sqlite.prepare('SELECT * FROM integration_verification_runs WHERE id=?').get(runId) as Record<
+      await queryGet('SELECT * FROM integration_verification_runs WHERE id=?', [runId]) as Record<
         string,
         unknown
       >,
     );
   } finally {
-    sqlite.close();
-  }
-  appendAudit(
+    }
+  await appendAudit(
     `integration.verification_${input.status}`,
     'integration_verification_run',
     runId,
@@ -1343,71 +1155,50 @@ export function updateIntegrationVerificationRun(
   return updated;
 }
 
-export function listIntegrationVerificationRuns(
+export async function listIntegrationVerificationRuns(
   integrationId: string,
   options: { currentChecksumOnly?: boolean } = {},
-): IntegrationVerificationRunRecord[] {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationVerificationRunRecord[]> {
   try {
     const current = options.currentChecksumOnly
-      ? activeContractIdentity(sqlite, integrationId)
+      ? await activeContractIdentity(integrationId)
       : undefined;
     if (options.currentChecksumOnly && !current) return [];
     return (
-      sqlite
-        .prepare(
-          `SELECT * FROM integration_verification_runs WHERE integration_id=? ${
+      await queryAll(`SELECT * FROM integration_verification_runs WHERE integration_id=? ${
             options.currentChecksumOnly ? 'AND contract_version_id=? AND contract_checksum=?' : ''
-          } ORDER BY created_at DESC,id DESC`,
-        )
-        .all(
-          integrationId,
-          ...(current ? [current.id, current.checksum] : []),
-        ) as Record<string, unknown>[]
+          } ORDER BY created_at DESC,id DESC`, [integrationId,
+          ...(current ? [current.id, current.checksum] : []),]) as Record<string, unknown>[]
     ).map(mapVerificationRun);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function updateIntegration(
+export async function updateIntegration(
   integrationId: string,
   input: { name?: string; purpose?: string; action?: 'archive' | 'restore'; setupCompleted?: boolean },
   actorId = 'usr_local',
-): IntegrationRecord | undefined {
-  const existing = getIntegrationRecord(integrationId);
+): Promise<IntegrationRecord | undefined> {
+  const existing = await getIntegrationRecord(integrationId);
   if (!existing) return undefined;
   const updatedAt = timestamp();
   const status = input.action === 'archive' ? 'archived' : input.action === 'restore' ? 'active' : existing.status;
-  const database = openDatabase();
   try {
-    database.sqlite.exec('BEGIN IMMEDIATE');
-    database.sqlite
-      .prepare('UPDATE adapters SET name=?,description=?,updated_at=? WHERE id=?')
-      .run(input.name ?? existing.name, input.purpose ?? existing.purpose, updatedAt, integrationId);
-    database.sqlite
-      .prepare(
-        `INSERT INTO integration_metadata(integration_id,status,setup_completed,archived_by,archived_at,created_at,updated_at)
+    await queryRun('UPDATE adapters SET name=?,description=?,updated_at=? WHERE id=?', [input.name ?? existing.name, input.purpose ?? existing.purpose, updatedAt, integrationId]);
+    await queryRun(`INSERT INTO integration_metadata(integration_id,status,setup_completed,archived_by,archived_at,created_at,updated_at)
          VALUES (?,?,?,?,?,?,?)
-         ON CONFLICT(integration_id) DO UPDATE SET status=excluded.status,setup_completed=excluded.setup_completed,archived_by=excluded.archived_by,archived_at=excluded.archived_at,updated_at=excluded.updated_at`,
-      )
-      .run(
-        integrationId,
+         ON CONFLICT(integration_id) DO UPDATE SET status=excluded.status,setup_completed=excluded.setup_completed,archived_by=excluded.archived_by,archived_at=excluded.archived_at,updated_at=excluded.updated_at`, [integrationId,
         status,
         (input.setupCompleted ?? existing.setupCompleted) ? 1 : 0,
         status === 'archived' ? actorId : null,
         status === 'archived' ? updatedAt : null,
         existing.createdAt,
-        updatedAt,
-      );
-    database.sqlite.exec('COMMIT');
-  } catch (error) {
-    database.sqlite.exec('ROLLBACK');
+        updatedAt,]);
+    } catch (error) {
     throw error;
   } finally {
-    database.sqlite.close();
-  }
-  appendAudit(
+    }
+  await appendAudit(
     `integration.${input.action ?? 'updated'}`,
     'adapter',
     integrationId,
@@ -1418,24 +1209,20 @@ export function updateIntegration(
     },
     actorId,
   );
-  return getIntegrationRecord(integrationId);
+  return await getIntegrationRecord(integrationId);
 }
 
-export function getIntegrationCreationDraft(
+export async function getIntegrationCreationDraft(
   integrationId: string,
-): IntegrationCreationDraftRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<IntegrationCreationDraftRecord | undefined> {
   try {
-    const row = sqlite
-      .prepare('SELECT * FROM integration_creation_drafts WHERE integration_id=?')
-      .get(integrationId) as Record<string, unknown> | undefined;
+    const row = await queryGet('SELECT * FROM integration_creation_drafts WHERE integration_id=?', [integrationId]) as Record<string, unknown> | undefined;
     return row ? mapCreationDraft(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function saveIntegrationCreationDraft(
+export async function saveIntegrationCreationDraft(
   integrationId: string,
   input: {
     goal?: string;
@@ -1448,18 +1235,12 @@ export function saveIntegrationCreationDraft(
     completed?: boolean;
   },
   actorId = 'usr_local',
-): IntegrationCreationDraftRecord | undefined {
-  const existing = getIntegrationCreationDraft(integrationId);
+): Promise<IntegrationCreationDraftRecord | undefined> {
+  const existing = await getIntegrationCreationDraft(integrationId);
   if (!existing) return undefined;
   const updatedAt = timestamp();
-  const database = openDatabase();
   try {
-    database.sqlite
-      .prepare(
-        `UPDATE integration_creation_drafts SET goal=?,source_descriptor_json=?,destination_descriptor_json=?,source_artifact_id=?,target_schema_id=?,context_rules_json=?,current_step=?,updated_at=?,completed_at=? WHERE integration_id=?`,
-      )
-      .run(
-        input.goal ?? existing.goal,
+    await queryRun(`UPDATE integration_creation_drafts SET goal=?,source_descriptor_json=?,destination_descriptor_json=?,source_artifact_id=?,target_schema_id=?,context_rules_json=?,current_step=?,updated_at=?,completed_at=? WHERE integration_id=?`, [input.goal ?? existing.goal,
         JSON.stringify(input.sourceDescriptor === undefined ? existing.sourceDescriptor : input.sourceDescriptor),
         JSON.stringify(
           input.destinationDescriptor === undefined
@@ -1472,12 +1253,10 @@ export function saveIntegrationCreationDraft(
         input.currentStep ?? existing.currentStep,
         updatedAt,
         input.completed ? updatedAt : existing.completedAt,
-        integrationId,
-      );
+        integrationId,]);
   } finally {
-    database.sqlite.close();
-  }
-  appendAudit(
+    }
+  await appendAudit(
     'integration.creation_draft_saved',
     'adapter',
     integrationId,
@@ -1487,25 +1266,21 @@ export function saveIntegrationCreationDraft(
     },
     actorId,
   );
-  return getIntegrationCreationDraft(integrationId);
+  return await getIntegrationCreationDraft(integrationId);
 }
 
-export function deleteIntegrationCreationDraft(
+export async function deleteIntegrationCreationDraft(
   integrationId: string,
   actorId = 'usr_local',
-): boolean {
-  const { sqlite } = openDatabase();
+): Promise<boolean> {
   let deleted = false;
   try {
-    const result = sqlite
-      .prepare('DELETE FROM integration_creation_drafts WHERE integration_id=?')
-      .run(integrationId);
+    const result = await queryRun('DELETE FROM integration_creation_drafts WHERE integration_id=?', [integrationId]);
     deleted = Boolean(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
   if (deleted)
-    appendAudit(
+    await appendAudit(
       'integration.creation_draft_deleted',
       'adapter',
       integrationId,
@@ -1536,29 +1311,15 @@ function isInside(root: string, path: string): boolean {
   return child.length > 0 && !child.startsWith('..') && !isAbsolute(child);
 }
 
-function deletionBlockReason(
-  sqlite: ReturnType<typeof openDatabase>['sqlite'],
-  integrationId: string,
-): DeleteDraftIntegrationBlockReason | undefined {
-  const adapter = sqlite.prepare('SELECT id FROM adapters WHERE id=?').get(integrationId);
+async function deletionBlockReason(integrationId: string,
+): Promise<DeleteDraftIntegrationBlockReason | undefined> {
+  const adapter = await queryGet('SELECT id FROM adapters WHERE id=?', [integrationId]);
   if (!adapter) return 'not_found';
-  const published = sqlite
-    .prepare(
-      "SELECT COUNT(*) count FROM contract_versions WHERE adapter_id=? AND status IN ('published','superseded')",
-    )
-    .get(integrationId) as { count: number };
+  const published = await queryGet("SELECT COUNT(*) count FROM contract_versions WHERE adapter_id=? AND status IN ('published','superseded')", [integrationId]) as { count: number };
   if (Number(published.count) > 0) return 'published_versions';
-  const executions = sqlite
-    .prepare(
-      'SELECT COUNT(*) count FROM executions e JOIN contract_versions cv ON cv.id=e.contract_version_id WHERE cv.adapter_id=?',
-    )
-    .get(integrationId) as { count: number };
+  const executions = await queryGet('SELECT COUNT(*) count FROM executions e JOIN contract_versions cv ON cv.id=e.contract_version_id WHERE cv.adapter_id=?', [integrationId]) as { count: number };
   if (Number(executions.count) > 0) return 'executions';
-  const activeAI = sqlite
-    .prepare(
-      "SELECT COUNT(*) count FROM ai_analysis_tasks WHERE adapter_id=? AND status IN ('queued','preparing_context','analyzing','retrying')",
-    )
-    .get(integrationId) as { count: number };
+  const activeAI = await queryGet("SELECT COUNT(*) count FROM ai_analysis_tasks WHERE adapter_id=? AND status IN ('queued','preparing_context','analyzing','retrying')", [integrationId]) as { count: number };
   if (Number(activeAI.count) > 0) return 'busy';
   return undefined;
 }
@@ -1594,15 +1355,11 @@ function listDeletionTombstones(root: string): string[] {
   return tombstones;
 }
 
-function integrationDeletionReferences(
-  sqlite: ReturnType<typeof openDatabase>['sqlite'],
-): Set<string> {
+async function integrationDeletionReferences(): Promise<Set<string>> {
   const referenced = new Set<string>();
-  const sources = sqlite
-    .prepare('SELECT encrypted_path FROM source_artifacts WHERE encrypted_path IS NOT NULL')
-    .all() as Array<{ encrypted_path: string }>;
+  const sources = await queryAll('SELECT encrypted_path FROM source_artifacts WHERE encrypted_path IS NOT NULL', []) as Array<{ encrypted_path: string }>;
   for (const source of sources) referenced.add(resolve(source.encrypted_path));
-  const jobs = sqlite.prepare('SELECT payload FROM jobs').all() as Array<{ payload: string }>;
+  const jobs = await queryAll('SELECT payload FROM jobs', []) as Array<{ payload: string }>;
   for (const job of jobs) {
     try {
       const payload = JSON.parse(job.payload) as { inputPath?: unknown; tempPath?: unknown };
@@ -1626,16 +1383,14 @@ export type IntegrationDeletionCleanupResult = {
  * A still-referenced file is restored because its database transaction rolled back;
  * an unreferenced file belongs to a committed deletion and is removed.
  */
-export function cleanupIntegrationDeletionQuarantine(): IntegrationDeletionCleanupResult {
+export async function cleanupIntegrationDeletionQuarantine(): Promise<IntegrationDeletionCleanupResult> {
   const retainedRoot = resolve(morphismHome(), 'retained');
   const tempRoot = resolve(morphismHome(), 'temp');
-  const { sqlite } = openDatabase();
   let referenced: Set<string>;
   try {
-    referenced = integrationDeletionReferences(sqlite);
+    referenced = await integrationDeletionReferences();
   } finally {
-    sqlite.close();
-  }
+    }
   const result: IntegrationDeletionCleanupResult = { removed: 0, restored: 0, pending: 0 };
   for (const tombstone of [
     ...listDeletionTombstones(retainedRoot),
@@ -1675,11 +1430,10 @@ function finalizeStagedCleanupPaths(stagedPaths: StagedCleanupPath[]): void {
   }
 }
 
-export function deleteDraftIntegration(
+export async function deleteDraftIntegration(
   integrationId: string,
   actorId = 'usr_local',
-): DeleteDraftIntegrationResult {
-  const database = openDatabase();
+): Promise<DeleteDraftIntegrationResult> {
   const retainedRoot = resolve(morphismHome(), 'retained');
   const tempRoot = resolve(morphismHome(), 'temp');
   const cleanupPaths = new Set<string>();
@@ -1689,21 +1443,17 @@ export function deleteDraftIntegration(
   let committed = false;
   const rollback = () => {
     if (!transactionActive) return;
-    database.sqlite.exec('ROLLBACK');
     transactionActive = false;
   };
   try {
-    database.sqlite.exec('BEGIN IMMEDIATE');
     transactionActive = true;
-    const blocked = deletionBlockReason(database.sqlite, integrationId);
+    const blocked = await deletionBlockReason(integrationId);
     if (blocked) {
       rollback();
       return { deleted: false, reason: blocked };
     }
 
-    const sources = database.sqlite
-      .prepare('SELECT id,encrypted_path FROM source_artifacts WHERE adapter_id=?')
-      .all(integrationId) as Array<{ id: string; encrypted_path: string | null }>;
+    const sources = await queryAll('SELECT id,encrypted_path FROM source_artifacts WHERE adapter_id=?', [integrationId]) as Array<{ id: string; encrypted_path: string | null }>;
     const sourceIds = new Set(sources.map((source) => source.id));
     for (const source of sources) {
       if (!source.encrypted_path) continue;
@@ -1715,7 +1465,7 @@ export function deleteDraftIntegration(
       cleanupPaths.add(path);
     }
 
-    const jobs = database.sqlite.prepare('SELECT id,status,payload FROM jobs').all() as Array<{
+    const jobs = await queryAll('SELECT id,status,payload FROM jobs', []) as Array<{
       id: string;
       status: string;
       payload: string;
@@ -1763,31 +1513,24 @@ export function deleteDraftIntegration(
     }
 
     for (const jobId of relatedJobIds)
-      database.sqlite.prepare('DELETE FROM jobs WHERE id=?').run(jobId);
-    appendAuditWith(
-      database.sqlite,
-      'integration.deleted',
+      await queryRun('DELETE FROM jobs WHERE id=?', [jobId]);
+    await appendAuditWith('integration.deleted',
       'adapter',
       integrationId,
       { cleanupCount: cleanupPaths.size },
       actorId,
     );
-    const deleted = database.sqlite
-      .prepare(
-        `DELETE FROM adapters
+    const deleted = await queryRun(`DELETE FROM adapters
          WHERE id=?
            AND NOT EXISTS(SELECT 1 FROM contract_versions WHERE adapter_id=? AND status IN ('published','superseded'))
            AND NOT EXISTS(SELECT 1 FROM executions e JOIN contract_versions cv ON cv.id=e.contract_version_id WHERE cv.adapter_id=?)
-           AND NOT EXISTS(SELECT 1 FROM ai_analysis_tasks WHERE adapter_id=? AND status IN ('queued','preparing_context','analyzing','retrying'))`,
-      )
-      .run(integrationId, integrationId, integrationId, integrationId);
+           AND NOT EXISTS(SELECT 1 FROM ai_analysis_tasks WHERE adapter_id=? AND status IN ('queued','preparing_context','analyzing','retrying'))`, [integrationId, integrationId, integrationId, integrationId]);
     if (!deleted.changes) {
-      const reason = deletionBlockReason(database.sqlite, integrationId) ?? 'busy';
+      const reason = await deletionBlockReason(integrationId) ?? 'busy';
       rollback();
       restoreStagedCleanupPaths(stagedPaths);
       return { deleted: false, reason };
     }
-    database.sqlite.exec('COMMIT');
     transactionActive = false;
     committed = true;
   } catch (error) {
@@ -1809,8 +1552,7 @@ export function deleteDraftIntegration(
       throw new AggregateError(failures, 'Integration deletion rollback was incomplete.');
     throw error;
   } finally {
-    database.sqlite.close();
-  }
+    }
   finalizeStagedCleanupPaths(stagedPaths);
   return { deleted: true };
 }

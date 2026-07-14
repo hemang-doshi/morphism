@@ -1,24 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import { queryAll, queryGet, queryRun } from './client.js';
 
 import { canonicalJson, contractChecksum } from '@morphism/governance';
 
-import { openDatabase } from './index.js';
+
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
 const now = () => new Date().toISOString();
 const json = (value: unknown) => JSON.stringify(value);
 
-function decisionStateChecksumWith(
-  sqlite: DatabaseSync,
-  contractId: string,
+async function decisionStateChecksumWith(contractId: string,
   draft: Record<string, unknown>,
-): string {
-  const rows = sqlite
-    .prepare(
-      'SELECT id,status,answer_json,answered_at FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
-    )
-    .all(contractId) as Array<{
+): Promise<string> {
+  const rows = await queryAll('SELECT id,status,answer_json,answered_at FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id', [contractId]) as Array<{
     id: string;
     status: string;
     answer_json: string | null;
@@ -147,81 +141,59 @@ function mapAdapter(row: Record<string, unknown>): AdapterRecord {
   };
 }
 
-export function listProjects(includeArchived = false): ProjectRecord[] {
-  const { sqlite } = openDatabase();
+export async function listProjects(includeArchived = false): Promise<ProjectRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          `SELECT p.*, (SELECT COUNT(*) FROM adapters a WHERE a.project_id=p.id) adapter_count FROM projects p WHERE p.organisation_id='org_local' ${includeArchived ? '' : "AND p.status='active'"} ORDER BY p.updated_at DESC`,
-        )
-        .all() as Record<string, unknown>[]
+      await queryAll(`SELECT p.*, (SELECT COUNT(*) FROM adapters a WHERE a.project_id=p.id) adapter_count FROM projects p WHERE p.organisation_id='org_local' ${includeArchived ? '' : "AND p.status='active'"} ORDER BY p.updated_at DESC`, []) as Record<string, unknown>[]
     ).map(mapProject);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function getProject(
+export async function getProject(
   projectId: string,
-): { project: ProjectRecord; adapters: AdapterRecord[] } | undefined {
-  const { sqlite } = openDatabase();
+): Promise< { project: ProjectRecord; adapters: AdapterRecord[] } | undefined> {
   try {
-    const row = sqlite
-      .prepare(
-        'SELECT p.*, (SELECT COUNT(*) FROM adapters a WHERE a.project_id=p.id) adapter_count FROM projects p WHERE p.id=?',
-      )
-      .get(projectId) as Record<string, unknown> | undefined;
+    const row = await queryGet('SELECT p.*, (SELECT COUNT(*) FROM adapters a WHERE a.project_id=p.id) adapter_count FROM projects p WHERE p.id=?', [projectId]) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     return {
       project: mapProject(row),
       adapters: (
-        sqlite
-          .prepare('SELECT * FROM adapters WHERE project_id=? ORDER BY updated_at DESC')
-          .all(projectId) as Record<string, unknown>[]
+        await queryAll('SELECT * FROM adapters WHERE project_id=? ORDER BY updated_at DESC', [projectId]) as Record<string, unknown>[]
       ).map(mapAdapter),
     };
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createProject(input: {
+export async function createProject(input: {
   name: string;
   description?: string;
   partnerName?: string;
-}): ProjectRecord {
-  const { sqlite } = openDatabase();
+}): Promise<ProjectRecord> {
   const projectId = id('prj');
   const timestamp = now();
   try {
-    sqlite
-      .prepare(
-        "INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES (?,'org_local',?,?,?,?,'usr_local',?,?)",
-      )
-      .run(
-        projectId,
+    await queryRun("INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES (?,'org_local',?,?,?,?,'usr_local',?,?)", [projectId,
         input.name,
         input.description ?? '',
         input.partnerName ?? '',
         'active',
         timestamp,
-        timestamp,
-      );
-    appendAuditWith(sqlite, 'project.created', 'project', projectId, { name: input.name });
+        timestamp,]);
+    await appendAuditWith('project.created', 'project', projectId, { name: input.name });
     return mapProject({
-      ...(sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as Record<
+      ...(await queryGet('SELECT * FROM projects WHERE id=?', [projectId]) as Record<
         string,
         unknown
       >),
       adapter_count: 0,
     });
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function updateProject(
+export async function updateProject(
   projectId: string,
   input: {
     name?: string;
@@ -229,10 +201,9 @@ export function updateProject(
     partnerName?: string;
     action?: 'archive' | 'restore';
   },
-): ProjectRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<ProjectRecord | undefined> {
   try {
-    const existing = sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as
+    const existing = await queryGet('SELECT * FROM projects WHERE id=?', [projectId]) as
       Record<string, unknown> | undefined;
     if (!existing) return undefined;
     const timestamp = now();
@@ -243,54 +214,39 @@ export function updateProject(
           ? 'active'
           : String(existing.status);
     const archivedAt = status === 'archived' ? timestamp : null;
-    sqlite
-      .prepare(
-        'UPDATE projects SET name=?,description=?,partner_name=?,status=?,archived_at=?,updated_at=? WHERE id=?',
-      )
-      .run(
-        input.name ?? String(existing.name),
+    await queryRun('UPDATE projects SET name=?,description=?,partner_name=?,status=?,archived_at=?,updated_at=? WHERE id=?', [input.name ?? String(existing.name),
         input.description ?? String(existing.description),
         input.partnerName ?? String(existing.partner_name),
         status,
         archivedAt,
         timestamp,
-        projectId,
-      );
-    appendAuditWith(sqlite, `project.${input.action ?? 'updated'}`, 'project', projectId, input);
-    const count = sqlite
-      .prepare('SELECT COUNT(*) count FROM adapters WHERE project_id=?')
-      .get(projectId) as { count: number };
+        projectId,]);
+    await appendAuditWith(`project.${input.action ?? 'updated'}`, 'project', projectId, input);
+    const count = await queryGet('SELECT COUNT(*) count FROM adapters WHERE project_id=?', [projectId]) as { count: number };
     return mapProject({
-      ...(sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as Record<
+      ...(await queryGet('SELECT * FROM projects WHERE id=?', [projectId]) as Record<
         string,
         unknown
       >),
       adapter_count: count.count,
     });
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function deleteProject(projectId: string): boolean {
-  const { sqlite } = openDatabase();
+export async function deleteProject(projectId: string): Promise<boolean> {
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const exists = sqlite.prepare('SELECT id FROM projects WHERE id=?').get(projectId);
+    const exists = await queryGet('SELECT id FROM projects WHERE id=?', [projectId]);
     if (!exists) {
-      sqlite.exec('ROLLBACK');
       return false;
     }
-    appendAuditWith(sqlite, 'project.deleted', 'project', projectId, { confirmed: true });
-    sqlite.prepare('DELETE FROM projects WHERE id=?').run(projectId);
-    sqlite.exec('COMMIT');
+    await appendAuditWith('project.deleted', 'project', projectId, { confirmed: true });
+    await queryRun('DELETE FROM projects WHERE id=?', [projectId]);
     return true;
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 function sanitizedPortableProfile(profileJson: unknown): string | null {
@@ -385,25 +341,27 @@ function sanitizedPortableJsonSchema(value: unknown): unknown {
   );
 }
 
-export function exportProjectBundle(
+export async function exportProjectBundle(
   projectId: string,
   options: { includeProfileValues?: boolean } = {},
-): Record<string, unknown> | undefined {
-  const { sqlite } = openDatabase();
+): Promise<Record<string, unknown> | undefined> {
   try {
-    const project = sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as
+    const project = await queryGet('SELECT * FROM projects WHERE id=?', [projectId]) as
       Record<string, unknown> | undefined;
     if (!project) return undefined;
-    const adapters = sqlite
-      .prepare('SELECT * FROM adapters WHERE project_id=? ORDER BY created_at')
-      .all(projectId) as Record<string, unknown>[];
+    const adapters = await queryAll('SELECT * FROM adapters WHERE project_id=? ORDER BY created_at', [projectId]) as Record<string, unknown>[];
     const adapterIds = adapters.map((item) => String(item.id));
-    const contractRows = adapterIds.flatMap(
-      (adapterId) =>
-        sqlite
-          .prepare('SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY created_at')
-          .all(adapterId) as Record<string, unknown>[],
-    );
+    const contractRows = (
+      await Promise.all(
+        adapterIds.map(
+          async (adapterId) =>
+            (await queryAll(
+              'SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY created_at',
+              [adapterId],
+            )) as Record<string, unknown>[],
+        ),
+      )
+    ).flat();
     const targetIds = [
       ...new Set(
         contractRows
@@ -412,12 +370,14 @@ export function exportProjectBundle(
           .map(String),
       ),
     ];
-    const targetRows = targetIds.map(
-      (targetId) =>
-        sqlite.prepare('SELECT * FROM target_schemas WHERE id=?').get(targetId) as Record<
-          string,
-          unknown
-        >,
+    const targetRows = await Promise.all(
+      targetIds.map(
+        async (targetId) =>
+          (await queryGet('SELECT * FROM target_schemas WHERE id=?', [targetId])) as Record<
+            string,
+            unknown
+          >,
+      ),
     );
     const targets: Record<string, unknown>[] = options.includeProfileValues
       ? targetRows
@@ -429,14 +389,17 @@ export function exportProjectBundle(
             checksum: contractChecksum(schema),
           };
         });
-    const sourceRows = adapterIds.flatMap(
-      (adapterId) =>
-        sqlite
-          .prepare(
-            'SELECT id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,selected_sheet,profile_json,status,created_at FROM source_artifacts WHERE adapter_id=? ORDER BY created_at',
-          )
-          .all(adapterId) as Record<string, unknown>[],
-    );
+    const sourceRows = (
+      await Promise.all(
+        adapterIds.map(
+          async (adapterId) =>
+            (await queryAll(
+              'SELECT id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,selected_sheet,profile_json,status,created_at FROM source_artifacts WHERE adapter_id=? ORDER BY created_at',
+              [adapterId],
+            )) as Record<string, unknown>[],
+        ),
+      )
+    ).flat();
     const sources: Record<string, unknown>[] = options.includeProfileValues
       ? sourceRows
       : sourceRows.map((source) => ({
@@ -491,17 +454,16 @@ export function exportProjectBundle(
         aiHistoryIncluded: false,
       },
     };
-    appendAuditWith(sqlite, 'project.exported', 'project', projectId, {
+    await appendAuditWith('project.exported', 'project', projectId, {
       bundleFingerprint: contractChecksum(bundle),
       adapterCount: adapters.length,
     });
     return bundle;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): ProjectRecord {
+export async function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Promise<ProjectRecord> {
   if (
     !bundle ||
     typeof bundle !== 'object' ||
@@ -525,7 +487,6 @@ export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Pro
     throw new Error('Project bundle is incomplete.');
   if (data.adapters.length > 100 || data.contracts.length > 1000 || data.sources.length > 1000)
     throw new Error('Project bundle exceeds V1 limits.');
-  const { sqlite } = openDatabase();
   const projectId = id('prj');
   const timestamp = now();
   const adapterMap = new Map<string, string>();
@@ -533,64 +494,40 @@ export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Pro
   const sourceMap = new Map<string, string>();
   const contractMap = new Map<string, string>();
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES (?,'org_local',?,?,?,'active',?,?,?)",
-      )
-      .run(
-        projectId,
+    await queryRun("INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES (?,'org_local',?,?,?,'active',?,?,?)", [projectId,
         `${String(data.project.name ?? 'Imported project')} (imported)`,
         String(data.project.description ?? ''),
         String(data.project.partner_name ?? ''),
         actorId,
         timestamp,
-        timestamp,
-      );
+        timestamp,]);
     for (const target of data.targets) {
       const next = id('tgt');
       targetMap.set(String(target.id), next);
-      sqlite
-        .prepare(
-          "INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES (?,'org_local',?,?,?,?,?,?)",
-        )
-        .run(
-          next,
+      await queryRun("INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES (?,'org_local',?,?,?,?,?,?)", [next,
           `${String(target.name)} · imported ${projectId.slice(-6)}`,
           Number(target.version),
           String(target.schema_json),
           String(target.checksum),
           actorId,
-          timestamp,
-        );
+          timestamp,]);
     }
     for (const adapter of data.adapters) {
       const next = id('adp');
       adapterMap.set(String(adapter.id), next);
-      sqlite
-        .prepare(
-          'INSERT INTO adapters(id,project_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)',
-        )
-        .run(
-          next,
+      await queryRun('INSERT INTO adapters(id,project_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)', [next,
           projectId,
           String(adapter.name),
           String(adapter.description ?? ''),
           timestamp,
-          timestamp,
-        );
+          timestamp,]);
     }
     for (const source of data.sources) {
       const next = id('src');
       sourceMap.set(String(source.id), next);
       const adapterId = adapterMap.get(String(source.adapter_id));
       if (!adapterId) throw new Error('Bundle source references an unknown adapter.');
-      sqlite
-        .prepare(
-          "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,selected_sheet,retention_mode,profile_json,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,'imported_profile',?,'ready',?,?)",
-        )
-        .run(
-          next,
+      await queryRun("INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,selected_sheet,retention_mode,profile_json,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,'imported_profile',?,'ready',?,?)", [next,
           adapterId,
           String(source.filename),
           String(source.format),
@@ -601,20 +538,14 @@ export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Pro
           source.selected_sheet === null ? null : String(source.selected_sheet),
           source.profile_json === null ? null : String(source.profile_json),
           actorId,
-          timestamp,
-        );
+          timestamp,]);
     }
     for (const contract of data.contracts) {
       const next = id('ctv');
       contractMap.set(String(contract.id), next);
       const adapterId = adapterMap.get(String(contract.adapter_id));
       if (!adapterId) throw new Error('Bundle contract references an unknown adapter.');
-      sqlite
-        .prepare(
-          'INSERT INTO contract_versions(id,adapter_id,semantic_version,status,contract_json,checksum,source_artifact_id,target_schema_id,created_by,created_at,published_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-        )
-        .run(
-          next,
+      await queryRun('INSERT INTO contract_versions(id,adapter_id,semantic_version,status,contract_json,checksum,source_artifact_id,target_schema_id,created_by,created_at,published_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [next,
           adapterId,
           contract.semantic_version === null ? null : String(contract.semantic_version),
           String(contract.status),
@@ -628,8 +559,7 @@ export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Pro
             : (targetMap.get(String(contract.target_schema_id)) ?? null),
           actorId,
           timestamp,
-          contract.published_at === null ? null : String(contract.published_at),
-        );
+          contract.published_at === null ? null : String(contract.published_at),]);
     }
     for (const adapter of data.adapters) {
       const next = adapterMap.get(String(adapter.id))!;
@@ -641,55 +571,37 @@ export function importProjectBundle(bundle: unknown, actorId = 'usr_local'): Pro
         adapter.latest_published_version_id === null
           ? null
           : (contractMap.get(String(adapter.latest_published_version_id)) ?? null);
-      sqlite
-        .prepare(
-          'UPDATE adapters SET active_draft_version_id=?,latest_published_version_id=? WHERE id=?',
-        )
-        .run(active, latest, next);
+      await queryRun('UPDATE adapters SET active_draft_version_id=?,latest_published_version_id=? WHERE id=?', [active, latest, next]);
     }
-    appendAuditWith(
-      sqlite,
-      'project.imported',
+    await appendAuditWith('project.imported',
       'project',
       projectId,
       { sourceFingerprint: contractChecksum(bundle), adapterCount: data.adapters.length },
       actorId,
     );
-    sqlite.exec('COMMIT');
     return mapProject({
-      ...(sqlite.prepare('SELECT * FROM projects WHERE id=?').get(projectId) as Record<
+      ...(await queryGet('SELECT * FROM projects WHERE id=?', [projectId]) as Record<
         string,
         unknown
       >),
       adapter_count: data.adapters.length,
     });
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createSupportBundle(actorId = 'usr_local'): Record<string, unknown> {
-  const { sqlite } = openDatabase();
+export async function createSupportBundle(actorId = 'usr_local'): Promise<Record<string, unknown>> {
   try {
-    const scalar = (statement: string) =>
-      Number((sqlite.prepare(statement).get() as { count: number }).count);
+    const scalar = async (statement: string) =>
+      Number(((await queryGet(statement, [])) as { count: number }).count);
     const schemaVersion = (
-      sqlite.prepare("SELECT value FROM system_state WHERE key='schema_version'").get() as
+      await queryGet("SELECT value FROM system_state WHERE key='schema_version'", []) as
         { value: string } | undefined
     )?.value;
-    const jobs = sqlite
-      .prepare(
-        'SELECT type,status,COUNT(*) count FROM jobs GROUP BY type,status ORDER BY type,status',
-      )
-      .all() as Array<{ type: string; status: string; count: number }>;
-    const auditRows = sqlite
-      .prepare(
-        "SELECT rowid audit_sequence,* FROM audit_events WHERE organisation_id='org_local' ORDER BY rowid",
-      )
-      .all() as Record<string, unknown>[];
+    const jobs = await queryAll('SELECT type,status,COUNT(*) count FROM jobs GROUP BY type,status ORDER BY type,status', []) as Array<{ type: string; status: string; count: number }>;
+    const auditRows = await queryAll("SELECT row_number() over (order by created_at, id) as audit_sequence,* FROM audit_events WHERE organisation_id='org_local' ORDER BY created_at, id", []) as Record<string, unknown>[];
     const bundle = {
       format: 'morphism.support.bundle.v1',
       generatedAt: now(),
@@ -707,11 +619,11 @@ export function createSupportBundle(actorId = 'usr_local'): Record<string, unkno
         ].filter((name) => Boolean(process.env[name])),
       },
       counts: {
-        projects: scalar('SELECT COUNT(*) count FROM projects'),
-        adapters: scalar('SELECT COUNT(*) count FROM adapters'),
-        contracts: scalar('SELECT COUNT(*) count FROM contract_versions'),
-        sources: scalar('SELECT COUNT(*) count FROM source_artifacts'),
-        executions: scalar('SELECT COUNT(*) count FROM executions'),
+        projects: await scalar('SELECT COUNT(*) count FROM projects'),
+        adapters: await scalar('SELECT COUNT(*) count FROM adapters'),
+        contracts: await scalar('SELECT COUNT(*) count FROM contract_versions'),
+        sources: await scalar('SELECT COUNT(*) count FROM source_artifacts'),
+        executions: await scalar('SELECT COUNT(*) count FROM executions'),
       },
       jobs,
       audit: { chainValid: verifyAuditRows(auditRows), eventCount: auditRows.length },
@@ -723,43 +635,31 @@ export function createSupportBundle(actorId = 'usr_local'): Record<string, unkno
         userEmailsIncluded: false,
       },
     };
-    appendAuditWith(sqlite, 'support_bundle.exported', 'organisation', 'org_local', {}, actorId);
+    await appendAuditWith('support_bundle.exported', 'organisation', 'org_local', {}, actorId);
     return bundle;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createAdapter(
+export async function createAdapter(
   projectId: string,
   input: { name: string; description?: string },
   actorId = 'usr_local',
-): AdapterRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<AdapterRecord | undefined> {
   const adapterId = id('adp');
   const draftId = id('ctv');
   const timestamp = now();
   try {
-    if (!sqlite.prepare('SELECT id FROM projects WHERE id=?').get(projectId)) return undefined;
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        'INSERT INTO adapters(id,project_id,name,description,active_draft_version_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)',
-      )
-      .run(
-        adapterId,
-        projectId,
-        input.name,
-        input.description ?? '',
-        draftId,
-        timestamp,
-        timestamp,
-      );
-    sqlite
-      .prepare(
-        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,created_by,created_at) VALUES (?,? ,'draft',?,?,?)",
-      )
-      .run(
+    if (!await queryGet('SELECT id FROM projects WHERE id=?', [projectId])) return undefined;
+    // Insert adapter with NULL draft FK to avoid circular FK violation
+    await queryRun(
+      'INSERT INTO adapters(id,project_id,name,description,active_draft_version_id,created_at,updated_at) VALUES (?,?,?,?,NULL,?,?)',
+      [adapterId, projectId, input.name, input.description ?? '', timestamp, timestamp],
+    );
+    // Insert the draft contract_version (FK to adapter now satisfied)
+    await queryRun(
+      "INSERT INTO contract_versions(id,adapter_id,status,contract_json,created_by,created_at) VALUES (?,?,'draft',?,?,?)",
+      [
         draftId,
         adapterId,
         json({
@@ -768,31 +668,20 @@ export function createAdapter(
         }),
         actorId,
         timestamp,
-      );
-    appendAuditWith(
-      sqlite,
-      'adapter.created',
-      'adapter',
-      adapterId,
-      {
-        projectId,
-        name: input.name,
-      },
-      actorId,
+      ],
     );
-    sqlite.exec('COMMIT');
+    // Now point adapter at the draft (FK now satisfied)
+    await queryRun('UPDATE adapters SET active_draft_version_id=? WHERE id=?', [draftId, adapterId]);
+    await appendAuditWith('adapter.created', 'adapter', adapterId, { projectId, name: input.name }, actorId);
     return mapAdapter(
-      sqlite.prepare('SELECT * FROM adapters WHERE id=?').get(adapterId) as Record<string, unknown>,
+      await queryGet('SELECT * FROM adapters WHERE id=?', [adapterId]) as Record<string, unknown>,
     );
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
-  } finally {
-    sqlite.close();
   }
 }
 
-export function getAdapter(adapterId: string):
+export async function getAdapter(adapterId: string): Promise<
   | {
       adapter: AdapterRecord;
       project: ProjectRecord;
@@ -800,28 +689,20 @@ export function getAdapter(adapterId: string):
       target: unknown;
       draft: unknown;
     }
-  | undefined {
-  const { sqlite } = openDatabase();
+  | undefined
+> {
   try {
-    const adapterRow = sqlite.prepare('SELECT * FROM adapters WHERE id=?').get(adapterId) as
+    const adapterRow = await queryGet('SELECT * FROM adapters WHERE id=?', [adapterId]) as
       Record<string, unknown> | undefined;
     if (!adapterRow) return undefined;
-    const projectRow = sqlite
-      .prepare(
-        'SELECT p.*, (SELECT COUNT(*) FROM adapters a WHERE a.project_id=p.id) adapter_count FROM projects p WHERE id=?',
-      )
-      .get(String(adapterRow.project_id)) as Record<string, unknown>;
-    const sources = sqlite
-      .prepare('SELECT * FROM source_artifacts WHERE adapter_id=? ORDER BY created_at DESC')
-      .all(adapterId) as Record<string, unknown>[];
-    const draft = sqlite
-      .prepare('SELECT target_schema_id,contract_json FROM contract_versions WHERE id=?')
-      .get(String(adapterRow.active_draft_version_id)) as {
+    const projectRow = await queryGet('SELECT p.*, (SELECT COUNT(*) FROM adapters a WHERE a.project_id=p.id) adapter_count FROM projects p WHERE id=?', [String(adapterRow.project_id)]) as Record<string, unknown>;
+    const sources = await queryAll('SELECT * FROM source_artifacts WHERE adapter_id=? ORDER BY created_at DESC', [adapterId]) as Record<string, unknown>[];
+    const draft = await queryGet('SELECT target_schema_id,contract_json FROM contract_versions WHERE id=?', [String(adapterRow.active_draft_version_id)]) as {
       target_schema_id: string | null;
       contract_json: string;
     };
     const target = draft.target_schema_id
-      ? sqlite.prepare('SELECT * FROM target_schemas WHERE id=?').get(draft.target_schema_id)
+      ? await queryGet('SELECT * FROM target_schemas WHERE id=?', [draft.target_schema_id])
       : null;
     return {
       adapter: mapAdapter(adapterRow),
@@ -831,11 +712,10 @@ export function getAdapter(adapterId: string):
       draft: JSON.parse(draft.contract_json) as unknown,
     };
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function saveMappingDraft(
+export async function saveMappingDraft(
   adapterId: string,
   input: { mappings: unknown[]; ignoredSources: Array<{ name: string; reason?: string }> },
   actorId: string,
@@ -844,15 +724,9 @@ export function saveMappingDraft(
     expectedDraftChecksum: string;
     expectedDecisionStateChecksum?: string;
   },
-): unknown | undefined {
-  const { sqlite } = openDatabase();
+): Promise<unknown | undefined> {
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const row = sqlite
-      .prepare(
-        "SELECT cv.id,cv.contract_json,cv.target_schema_id FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=? AND cv.status IN ('draft','in_review')",
-      )
-      .get(adapterId) as
+    const row = await queryGet("SELECT cv.id,cv.contract_json,cv.target_schema_id FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=? AND cv.status IN ('draft','in_review')", [adapterId]) as
       | {
           id: string;
           contract_json: string;
@@ -860,7 +734,6 @@ export function saveMappingDraft(
         }
       | undefined;
     if (!row) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
     // Keep runtime compatibility for older internal callers while the required
@@ -874,17 +747,15 @@ export function saveMappingDraft(
       contractChecksum(JSON.parse(row.contract_json) as Record<string, unknown>) !==
         expectedDraftChecksum
     ) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
     const currentContractJson = row.contract_json;
     const draft = JSON.parse(currentContractJson) as Record<string, unknown>;
     if (
       precondition?.expectedDecisionStateChecksum !== undefined &&
-      decisionStateChecksumWith(sqlite, row.id, draft) !==
+      await decisionStateChecksumWith(row.id, draft) !==
         precondition.expectedDecisionStateChecksum
     ) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
     const memoryKey = (mapping: Record<string, unknown>) =>
@@ -903,25 +774,15 @@ export function saveMappingDraft(
     draft.mappings = input.mappings;
     draft.ignoredSources = input.ignoredSources;
     const timestamp = now();
-    const update = sqlite
-      .prepare(
-        "UPDATE contract_versions SET contract_json=? WHERE id=? AND contract_json=? AND status IN ('draft','in_review') AND EXISTS (SELECT 1 FROM adapters WHERE id=? AND active_draft_version_id=?)",
-      )
-      .run(json(draft), row.id, currentContractJson, adapterId, row.id);
+    const update = await queryRun("UPDATE contract_versions SET contract_json=? WHERE id=? AND contract_json=? AND status IN ('draft','in_review') AND EXISTS (SELECT 1 FROM adapters WHERE id=? AND active_draft_version_id=?)", [json(draft), row.id, currentContractJson, adapterId, row.id]);
     if (update.changes !== 1) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
-    const adapterUpdate = sqlite
-      .prepare('UPDATE adapters SET updated_at=? WHERE id=? AND active_draft_version_id=?')
-      .run(timestamp, adapterId, row.id);
+    const adapterUpdate = await queryRun('UPDATE adapters SET updated_at=? WHERE id=? AND active_draft_version_id=?', [timestamp, adapterId, row.id]);
     if (adapterUpdate.changes !== 1) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
-    appendAuditWith(
-      sqlite,
-      'mapping.draft_saved',
+    await appendAuditWith('mapping.draft_saved',
       'contract_version',
       row.id,
       { adapterId, mappingCount: input.mappings.length, ignoredCount: input.ignoredSources.length },
@@ -939,37 +800,28 @@ export function saveMappingDraft(
           .update(sources.slice().sort().join('|'))
           .digest('hex');
         const aliases = Array.isArray(mapping.aliases) ? mapping.aliases.map(String) : [];
-        sqlite
-          .prepare(
-            "INSERT INTO mapping_memory(id,organisation_id,target_schema_id,target_path,source_names_json,source_signature,transform_json,aliases_json,approvals,updated_at) VALUES (?,'org_local',?,?,?,?,?,?,1,?) ON CONFLICT(organisation_id,target_schema_id,target_path,source_signature) DO UPDATE SET transform_json=excluded.transform_json,aliases_json=excluded.aliases_json,approvals=mapping_memory.approvals+1,updated_at=excluded.updated_at",
-          )
-          .run(
-            id('mem'),
+        await queryRun("INSERT INTO mapping_memory(id,organisation_id,target_schema_id,target_path,source_names_json,source_signature,transform_json,aliases_json,approvals,updated_at) VALUES (?,'org_local',?,?,?,?,?,?,1,?) ON CONFLICT(organisation_id,target_schema_id,target_path,source_signature) DO UPDATE SET transform_json=excluded.transform_json,aliases_json=excluded.aliases_json,approvals=mapping_memory.approvals+1,updated_at=excluded.updated_at", [id('mem'),
             row.target_schema_id,
             String(mapping.target),
             json(sources),
             signature,
             json(mapping.transform),
             json(aliases),
-            timestamp,
-          );
+            timestamp,]);
       }
     }
-    sqlite.exec('COMMIT');
     return draft;
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       /* no transaction */
     }
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function saveQualityConfig(
+export async function saveQualityConfig(
   adapterId: string,
   input: {
     failurePolicy: 'quarantine' | 'reject' | 'fail_job';
@@ -978,16 +830,11 @@ export function saveQualityConfig(
     fixtures: unknown[];
     exceptions?: unknown[];
   },
-): unknown | undefined {
-  const { sqlite } = openDatabase();
+): Promise<unknown | undefined> {
   try {
-    const adapter = sqlite
-      .prepare('SELECT active_draft_version_id FROM adapters WHERE id=?')
-      .get(adapterId) as { active_draft_version_id: string } | undefined;
+    const adapter = await queryGet('SELECT active_draft_version_id FROM adapters WHERE id=?', [adapterId]) as { active_draft_version_id: string } | undefined;
     if (!adapter) return undefined;
-    const row = sqlite
-      .prepare('SELECT contract_json FROM contract_versions WHERE id=?')
-      .get(adapter.active_draft_version_id) as { contract_json: string };
+    const row = await queryGet('SELECT contract_json FROM contract_versions WHERE id=?', [adapter.active_draft_version_id]) as { contract_json: string };
     const draft = JSON.parse(row.contract_json) as Record<string, unknown>;
     draft.validations = input.validations;
     draft.reconciliation = input.reconciliation;
@@ -997,14 +844,9 @@ export function saveQualityConfig(
       reconciliation_exceptions: input.exceptions ?? [],
     };
     const timestamp = now();
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
-      .run(json(draft), adapter.active_draft_version_id);
-    sqlite.prepare('UPDATE adapters SET updated_at=? WHERE id=?').run(timestamp, adapterId);
-    appendAuditWith(
-      sqlite,
-      'quality.config_saved',
+    await queryRun('UPDATE contract_versions SET contract_json=? WHERE id=?', [json(draft), adapter.active_draft_version_id]);
+    await queryRun('UPDATE adapters SET updated_at=? WHERE id=?', [timestamp, adapterId]);
+    await appendAuditWith('quality.config_saved',
       'contract_version',
       adapter.active_draft_version_id,
       {
@@ -1016,41 +858,29 @@ export function saveQualityConfig(
         exceptionCount: input.exceptions?.length ?? 0,
       },
     );
-    sqlite.exec('COMMIT');
     return draft;
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       /* no transaction */
     }
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listMappingMemory(adapterId: string): Array<{
+export async function listMappingMemory(adapterId: string): Promise<Array< {
   targetPath: string;
   sourceNames: string[];
   transform: unknown;
   aliases: string[];
   approvals: number;
-}> {
-  const { sqlite } = openDatabase();
+}>> {
   try {
-    const row = sqlite
-      .prepare(
-        'SELECT cv.target_schema_id FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=?',
-      )
-      .get(adapterId) as { target_schema_id: string | null } | undefined;
+    const row = await queryGet('SELECT cv.target_schema_id FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=?', [adapterId]) as { target_schema_id: string | null } | undefined;
     if (!row?.target_schema_id) return [];
     return (
-      sqlite
-        .prepare(
-          "SELECT * FROM mapping_memory WHERE organisation_id='org_local' AND target_schema_id=?",
-        )
-        .all(row.target_schema_id) as Record<string, unknown>[]
+      await queryAll("SELECT * FROM mapping_memory WHERE organisation_id='org_local' AND target_schema_id=?", [row.target_schema_id]) as Record<string, unknown>[]
     ).map((item) => ({
       targetPath: String(item.target_path),
       sourceNames: JSON.parse(String(item.source_names_json)) as string[],
@@ -1059,8 +889,7 @@ export function listMappingMemory(adapterId: string): Array<{
       approvals: Number(item.approvals),
     }));
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 const mapProvider = (row: Record<string, unknown>): AIProviderConfigRecord => ({
@@ -1092,116 +921,82 @@ const mapAIAnalysisTask = (row: Record<string, unknown>): AIAnalysisTaskRecord =
   updatedAt: String(row.updated_at),
   completedAt: row.completed_at === null ? null : String(row.completed_at),
 });
-export function saveAIProviderConfig(input: {
+export async function saveAIProviderConfig(input: {
   id?: string;
   provider: string;
   model: string;
   endpoint?: string;
   encryptedSecret?: string;
   config: Record<string, unknown>;
-}): AIProviderConfigRecord {
-  const { sqlite } = openDatabase();
+}): Promise<AIProviderConfigRecord> {
   const configId = input.id ?? id('aicfg');
   const timestamp = now();
   try {
-    sqlite
-      .prepare(
-        "INSERT INTO ai_provider_configs(id,organisation_id,provider,model,endpoint,encrypted_secret,config_json,created_at,updated_at) VALUES (?,'org_local',?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,model=excluded.model,endpoint=excluded.endpoint,encrypted_secret=COALESCE(excluded.encrypted_secret,ai_provider_configs.encrypted_secret),config_json=excluded.config_json,updated_at=excluded.updated_at",
-      )
-      .run(
-        configId,
+    await queryRun("INSERT INTO ai_provider_configs(id,organisation_id,provider,model,endpoint,encrypted_secret,config_json,created_at,updated_at) VALUES (?,'org_local',?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,model=excluded.model,endpoint=excluded.endpoint,encrypted_secret=COALESCE(excluded.encrypted_secret,ai_provider_configs.encrypted_secret),config_json=excluded.config_json,updated_at=excluded.updated_at", [configId,
         input.provider,
         input.model,
         input.endpoint ?? null,
         input.encryptedSecret ?? null,
         json(input.config),
         timestamp,
-        timestamp,
-      );
-    appendAuditWith(sqlite, 'provider_config.changed', 'ai_provider_config', configId, {
+        timestamp,]);
+    await appendAuditWith('provider_config.changed', 'ai_provider_config', configId, {
       provider: input.provider,
       model: input.model,
       endpointHost: input.endpoint ? new URL(input.endpoint).host : null,
       secretChanged: Boolean(input.encryptedSecret),
     });
     return mapProvider(
-      sqlite.prepare('SELECT * FROM ai_provider_configs WHERE id=?').get(configId) as Record<
+      await queryGet('SELECT * FROM ai_provider_configs WHERE id=?', [configId]) as Record<
         string,
         unknown
       >,
     );
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function listAIProviderConfigs(): AIProviderConfigRecord[] {
-  const { sqlite } = openDatabase();
+export async function listAIProviderConfigs(): Promise<AIProviderConfigRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          "SELECT * FROM ai_provider_configs WHERE organisation_id='org_local' ORDER BY updated_at DESC",
-        )
-        .all() as Record<string, unknown>[]
+      await queryAll("SELECT * FROM ai_provider_configs WHERE organisation_id='org_local' ORDER BY updated_at DESC", []) as Record<string, unknown>[]
     ).map(mapProvider);
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function getAIProviderConfig(configId: string): AIProviderConfigRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getAIProviderConfig(configId: string): Promise<AIProviderConfigRecord | undefined> {
   try {
-    const row = sqlite
-      .prepare("SELECT * FROM ai_provider_configs WHERE id=? AND organisation_id='org_local'")
-      .get(configId) as Record<string, unknown> | undefined;
+    const row = await queryGet("SELECT * FROM ai_provider_configs WHERE id=? AND organisation_id='org_local'", [configId]) as Record<string, unknown> | undefined;
     return row ? mapProvider(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function clearAIProviderEncryptedSecret(configId: string): void {
-  const { sqlite } = openDatabase();
+export async function clearAIProviderEncryptedSecret(configId: string): Promise<void> {
   try {
-    sqlite
-      .prepare(
-        "UPDATE ai_provider_configs SET encrypted_secret=NULL,updated_at=? WHERE id=? AND organisation_id='org_local'",
-      )
-      .run(now(), configId);
+    await queryRun("UPDATE ai_provider_configs SET encrypted_secret=NULL,updated_at=? WHERE id=? AND organisation_id='org_local'", [now(), configId]);
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function deleteAIProviderConfig(configId: string): boolean {
-  const { sqlite } = openDatabase();
+export async function deleteAIProviderConfig(configId: string): Promise<boolean> {
   try {
-    const result = sqlite
-      .prepare("DELETE FROM ai_provider_configs WHERE id=? AND organisation_id='org_local'")
-      .run(configId);
+    const result = await queryRun("DELETE FROM ai_provider_configs WHERE id=? AND organisation_id='org_local'", [configId]);
     if (result.changes)
-      appendAuditWith(sqlite, 'provider_config.deleted', 'ai_provider_config', configId, {});
+      await appendAuditWith('provider_config.deleted', 'ai_provider_config', configId, {});
     return Boolean(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function createAIAnalysisTask(input: {
+export async function createAIAnalysisTask(input: {
   adapterId: string;
   providerConfigId: string;
   previewFingerprint: string;
   exclusions: Record<string, unknown>;
   traceId: string;
   createdBy?: string;
-}): AIAnalysisTaskRecord {
-  const { sqlite } = openDatabase();
+}): Promise<AIAnalysisTaskRecord> {
   const taskId = id('aitask');
   const timestamp = now();
   try {
-    sqlite
-      .prepare(
-        "INSERT INTO ai_analysis_tasks(id,adapter_id,provider_config_id,preview_fingerprint,exclusions_json,status,stage,attempt_count,trace_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,'queued','queued',0,?,?,?,?)",
-      )
-      .run(
-        taskId,
+    await queryRun("INSERT INTO ai_analysis_tasks(id,adapter_id,provider_config_id,preview_fingerprint,exclusions_json,status,stage,attempt_count,trace_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,'queued','queued',0,?,?,?,?)", [taskId,
         input.adapterId,
         input.providerConfigId,
         input.previewFingerprint,
@@ -1209,52 +1004,42 @@ export function createAIAnalysisTask(input: {
         input.traceId,
         input.createdBy ?? 'usr_local',
         timestamp,
-        timestamp,
-      );
-    appendAuditWith(sqlite, 'ai_analysis.queued', 'ai_analysis_task', taskId, {
+        timestamp,]);
+    await appendAuditWith('ai_analysis.queued', 'ai_analysis_task', taskId, {
       adapterId: input.adapterId,
       providerConfigId: input.providerConfigId,
       contextFingerprint: input.previewFingerprint,
       traceId: input.traceId,
     }, input.createdBy ?? 'usr_local');
     return mapAIAnalysisTask(
-      sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as Record<string, unknown>,
+      await queryGet('SELECT * FROM ai_analysis_tasks WHERE id=?', [taskId]) as Record<string, unknown>,
     );
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function getAIAnalysisTask(taskId: string): AIAnalysisTaskRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getAIAnalysisTask(taskId: string): Promise<AIAnalysisTaskRecord | undefined> {
   try {
-    const row = sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as
+    const row = await queryGet('SELECT * FROM ai_analysis_tasks WHERE id=?', [taskId]) as
       | Record<string, unknown>
       | undefined;
     return row ? mapAIAnalysisTask(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function findActiveAIAnalysisTask(input: {
+export async function findActiveAIAnalysisTask(input: {
   adapterId: string;
   providerConfigId: string;
   previewFingerprint: string;
-}): AIAnalysisTaskRecord | undefined {
-  const { sqlite } = openDatabase();
+}): Promise<AIAnalysisTaskRecord | undefined> {
   try {
-    const row = sqlite
-      .prepare(
-        "SELECT * FROM ai_analysis_tasks WHERE adapter_id=? AND provider_config_id=? AND preview_fingerprint=? AND status IN ('queued','preparing_context','analyzing','retrying') ORDER BY created_at DESC LIMIT 1",
-      )
-      .get(input.adapterId, input.providerConfigId, input.previewFingerprint) as
+    const row = await queryGet("SELECT * FROM ai_analysis_tasks WHERE adapter_id=? AND provider_config_id=? AND preview_fingerprint=? AND status IN ('queued','preparing_context','analyzing','retrying') ORDER BY created_at DESC LIMIT 1", [input.adapterId, input.providerConfigId, input.previewFingerprint]) as
       | Record<string, unknown>
       | undefined;
     return row ? mapAIAnalysisTask(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function updateAIAnalysisTask(
+export async function updateAIAnalysisTask(
   taskId: string,
   input: {
     status?: AIAnalysisTaskStatus;
@@ -1266,10 +1051,9 @@ export function updateAIAnalysisTask(
     result?: unknown;
     completedAt?: string | null;
   },
-): AIAnalysisTaskRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<AIAnalysisTaskRecord | undefined> {
   try {
-    const existing = sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as
+    const existing = await queryGet('SELECT * FROM ai_analysis_tasks WHERE id=?', [taskId]) as
       | Record<string, unknown>
       | undefined;
     if (!existing) return undefined;
@@ -1290,12 +1074,7 @@ export function updateAIAnalysisTask(
       completedAt: 'completedAt' in input ? input.completedAt ?? null : nullableText(existing.completed_at),
       updatedAt: now(),
     };
-    sqlite
-      .prepare(
-        'UPDATE ai_analysis_tasks SET status=?,stage=?,attempt_count=?,retry_at=?,failure_code=?,failure_message=?,result_json=?,updated_at=?,completed_at=? WHERE id=?',
-      )
-      .run(
-        values.status,
+    await queryRun('UPDATE ai_analysis_tasks SET status=?,stage=?,attempt_count=?,retry_at=?,failure_code=?,failure_message=?,result_json=?,updated_at=?,completed_at=? WHERE id=?', [values.status,
         values.stage,
         values.attemptCount,
         values.retryAt,
@@ -1304,22 +1083,20 @@ export function updateAIAnalysisTask(
         values.resultJson,
         values.updatedAt,
         values.completedAt,
-        taskId,
-      );
-    appendAuditWith(sqlite, `ai_analysis.${values.status}`, 'ai_analysis_task', taskId, {
+        taskId,]);
+    await appendAuditWith(`ai_analysis.${values.status}`, 'ai_analysis_task', taskId, {
       stage: values.stage,
       attemptCount: values.attemptCount,
       failureCode: values.failureCode ?? null,
     });
     return mapAIAnalysisTask(
-      sqlite.prepare('SELECT * FROM ai_analysis_tasks WHERE id=?').get(taskId) as Record<string, unknown>,
+      await queryGet('SELECT * FROM ai_analysis_tasks WHERE id=?', [taskId]) as Record<string, unknown>,
     );
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function cancelAIAnalysisTask(taskId: string): AIAnalysisTaskRecord | undefined {
-  const existing = getAIAnalysisTask(taskId);
+export async function cancelAIAnalysisTask(taskId: string): Promise<AIAnalysisTaskRecord | undefined> {
+  const existing = await getAIAnalysisTask(taskId);
   if (!existing) return undefined;
   if (!['queued', 'preparing_context', 'analyzing', 'retrying'].includes(existing.status))
     return existing;
@@ -1332,17 +1109,12 @@ export function cancelAIAnalysisTask(taskId: string): AIAnalysisTaskRecord | und
     completedAt: now(),
   });
 }
-export function failUnfinishedAIAnalysisTasksOnRestart(): number {
-  const { sqlite } = openDatabase();
+export async function failUnfinishedAIAnalysisTasksOnRestart(): Promise<number> {
   try {
     const timestamp = now();
     let result;
     try {
-      result = sqlite
-        .prepare(
-          "UPDATE ai_analysis_tasks SET status='failed',stage='failed',retry_at=NULL,failure_code='API_RESTARTED',failure_message='AI analysis was interrupted because the API restarted.',completed_at=?,updated_at=? WHERE status IN ('queued','preparing_context','analyzing','retrying')",
-        )
-        .run(timestamp, timestamp);
+      result = await queryRun("UPDATE ai_analysis_tasks SET status='failed',stage='failed',retry_at=NULL,failure_code='API_RESTARTED',failure_message='AI analysis was interrupted because the API restarted.',completed_at=?,updated_at=? WHERE status IN ('queued','preparing_context','analyzing','retrying')", [timestamp, timestamp]);
     } catch (error) {
       // A health/OpenAPI-only API instance can be constructed before initial
       // migration. It has no task table to recover yet.
@@ -1350,16 +1122,15 @@ export function failUnfinishedAIAnalysisTasksOnRestart(): number {
       throw error;
     }
     if (result.changes)
-      appendAuditWith(sqlite, 'ai_analysis.failed_after_restart', 'organisation', 'org_local', {
+      await appendAuditWith('ai_analysis.failed_after_restart', 'organisation', 'org_local', {
         count: Number(result.changes),
         failureCode: 'API_RESTARTED',
       });
     return Number(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function createAICall(input: {
+export async function createAICall(input: {
   projectId?: string;
   providerConfigId: string;
   task: string;
@@ -1370,16 +1141,10 @@ export function createAICall(input: {
   costEstimate?: number;
   status: string;
   metadata: Record<string, unknown>;
-}): string {
-  const { sqlite } = openDatabase();
+}): Promise<string> {
   const callId = id('aicall');
   try {
-    sqlite
-      .prepare(
-        "INSERT INTO ai_calls(id,organisation_id,project_id,provider_config_id,task,prompt_template_version,context_fingerprint,response_fingerprint,token_estimate,cost_estimate,status,metadata_json,created_by,created_at) VALUES (?,'org_local',?,?,?,?,?,?,?,?,?,?,'usr_local',?)",
-      )
-      .run(
-        callId,
+    await queryRun("INSERT INTO ai_calls(id,organisation_id,project_id,provider_config_id,task,prompt_template_version,context_fingerprint,response_fingerprint,token_estimate,cost_estimate,status,metadata_json,created_by,created_at) VALUES (?,'org_local',?,?,?,?,?,?,?,?,?,?,'usr_local',?)", [callId,
         input.projectId ?? null,
         input.providerConfigId,
         input.task,
@@ -1390,9 +1155,8 @@ export function createAICall(input: {
         input.costEstimate === undefined ? null : String(input.costEstimate),
         input.status,
         json(input.metadata),
-        now(),
-      );
-    appendAuditWith(sqlite, `ai.${input.status}`, 'ai_call', callId, {
+        now(),]);
+    await appendAuditWith(`ai.${input.status}`, 'ai_call', callId, {
       projectId: input.projectId,
       providerConfigId: input.providerConfigId,
       task: input.task,
@@ -1401,53 +1165,40 @@ export function createAICall(input: {
     });
     return callId;
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function finishAICall(
+export async function finishAICall(
   callId: string,
   input: {
     status: 'received' | 'failed';
     responseFingerprint?: string;
     metadata: Record<string, unknown>;
   },
-): void {
-  const { sqlite } = openDatabase();
+): Promise<void> {
   try {
-    sqlite
-      .prepare('UPDATE ai_calls SET status=?,response_fingerprint=?,metadata_json=? WHERE id=?')
-      .run(input.status, input.responseFingerprint ?? null, json(input.metadata), callId);
-    appendAuditWith(sqlite, `ai.${input.status}`, 'ai_call', callId, {
+    await queryRun('UPDATE ai_calls SET status=?,response_fingerprint=?,metadata_json=? WHERE id=?', [input.status, input.responseFingerprint ?? null, json(input.metadata), callId]);
+    await appendAuditWith(`ai.${input.status}`, 'ai_call', callId, {
       responseFingerprint: input.responseFingerprint ?? null,
       ...input.metadata,
     });
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function listAICalls(): Array<Record<string, unknown>> {
-  const { sqlite } = openDatabase();
+export async function listAICalls(): Promise<Array<Record<string, unknown>>> {
   try {
-    return sqlite
-      .prepare(
-        "SELECT id,project_id,provider_config_id,task,prompt_template_version,context_fingerprint,response_fingerprint,token_estimate,cost_estimate,status,metadata_json,created_at FROM ai_calls WHERE organisation_id='org_local' ORDER BY created_at DESC",
-      )
-      .all() as Record<string, unknown>[];
+    return await queryAll("SELECT id,project_id,provider_config_id,task,prompt_template_version,context_fingerprint,response_fingerprint,token_estimate,cost_estimate,status,metadata_json,created_at FROM ai_calls WHERE organisation_id='org_local' ORDER BY created_at DESC", []) as Record<string, unknown>[];
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function deleteAIHistory(): number {
-  const { sqlite } = openDatabase();
+export async function deleteAIHistory(): Promise<number> {
   try {
-    const result = sqlite.prepare("DELETE FROM ai_calls WHERE organisation_id='org_local'").run();
-    appendAuditWith(sqlite, 'ai.history_deleted', 'organisation', 'org_local', {
+    const result = await queryRun("DELETE FROM ai_calls WHERE organisation_id='org_local'", []);
+    await appendAuditWith('ai.history_deleted', 'organisation', 'org_local', {
       deleted: Number(result.changes),
     });
     return Number(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 function mapSource(row: Record<string, unknown>): SourceArtifactRecord {
@@ -1470,7 +1221,7 @@ function mapSource(row: Record<string, unknown>): SourceArtifactRecord {
   };
 }
 
-export function createSourceArtifact(input: {
+export async function createSourceArtifact(input: {
   adapterId: string;
   filename: string;
   format: string;
@@ -1480,19 +1231,12 @@ export function createSourceArtifact(input: {
   retain: boolean;
   tempPath: string;
   mimeType: string;
-}): SourceArtifactRecord {
-  const { sqlite } = openDatabase();
+}): Promise<SourceArtifactRecord> {
   const sourceId = id('src');
   const jobId = id('job');
   const timestamp = now();
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,selected_sheet,retention_mode,status,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?, ?,'pending','usr_local',?,?)",
-      )
-      .run(
-        sourceId,
+    await queryRun("INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,selected_sheet,retention_mode,status,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?, ?,'pending','usr_local',?,?)", [sourceId,
         input.adapterId,
         input.filename,
         input.format,
@@ -1501,14 +1245,8 @@ export function createSourceArtifact(input: {
         input.selectedSheet ?? null,
         input.retain ? 'encrypted' : 'temporary',
         timestamp,
-        new Date(Date.now() + 86_400_000).toISOString(),
-      );
-    sqlite
-      .prepare(
-        "INSERT INTO jobs(id,type,status,payload,progress,trace_id,created_at,updated_at) VALUES (?,'profile_source','queued',?,0,?,?,?)",
-      )
-      .run(
-        jobId,
+        new Date(Date.now() + 86_400_000).toISOString(),]);
+    await queryRun("INSERT INTO jobs(id,type,status,payload,progress,trace_id,created_at,updated_at) VALUES (?,'profile_source','queued',?,0,?,?,?)", [jobId,
         json({
           sourceId,
           tempPath: input.tempPath,
@@ -1518,40 +1256,34 @@ export function createSourceArtifact(input: {
         }),
         id('trc'),
         timestamp,
-        timestamp,
-      );
-    appendAuditWith(sqlite, 'source.uploaded', 'source_artifact', sourceId, {
+        timestamp,]);
+    await appendAuditWith('source.uploaded', 'source_artifact', sourceId, {
       filename: input.filename,
       sizeBytes: input.sizeBytes,
       retention: input.retain ? 'encrypted' : 'temporary',
     });
-    sqlite.exec('COMMIT');
     return mapSource(
-      sqlite.prepare('SELECT * FROM source_artifacts WHERE id=?').get(sourceId) as Record<
+      await queryGet('SELECT * FROM source_artifacts WHERE id=?', [sourceId]) as Record<
         string,
         unknown
       >,
     );
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function getSourceArtifact(sourceId: string): SourceArtifactRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getSourceArtifact(sourceId: string): Promise<SourceArtifactRecord | undefined> {
   try {
-    const row = sqlite.prepare('SELECT * FROM source_artifacts WHERE id=?').get(sourceId) as
+    const row = await queryGet('SELECT * FROM source_artifacts WHERE id=?', [sourceId]) as
       Record<string, unknown> | undefined;
     return row ? mapSource(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function updateSourceField(
+export async function updateSourceField(
   sourceId: string,
   fieldName: string,
   patch: {
@@ -1560,10 +1292,9 @@ export function updateSourceField(
     description?: string;
     neverShareable?: boolean;
   },
-): SourceArtifactRecord | undefined {
-  const { sqlite } = openDatabase();
+): Promise<SourceArtifactRecord | undefined> {
   try {
-    const row = sqlite.prepare('SELECT * FROM source_artifacts WHERE id=?').get(sourceId) as
+    const row = await queryGet('SELECT * FROM source_artifacts WHERE id=?', [sourceId]) as
       Record<string, unknown> | undefined;
     if (!row || !row.profile_json) return undefined;
     const profile = JSON.parse(String(row.profile_json)) as {
@@ -1590,79 +1321,58 @@ export function updateSourceField(
           preview.values[fieldName] = '<REDACTED>';
       }
     }
-    sqlite
-      .prepare('UPDATE source_artifacts SET profile_json=? WHERE id=?')
-      .run(json(profile), sourceId);
-    appendAuditWith(sqlite, 'source.field_override', 'source_artifact', sourceId, {
+    await queryRun('UPDATE source_artifacts SET profile_json=? WHERE id=?', [json(profile), sourceId]);
+    await appendAuditWith('source.field_override', 'source_artifact', sourceId, {
       fieldName,
       changed: Object.keys(patch),
     });
     return mapSource(
-      sqlite.prepare('SELECT * FROM source_artifacts WHERE id=?').get(sourceId) as Record<
+      await queryGet('SELECT * FROM source_artifacts WHERE id=?', [sourceId]) as Record<
         string,
         unknown
       >,
     );
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function attachTargetSchema(
+export async function attachTargetSchema(
   adapterId: string,
   input: { name: string; schema: unknown },
-): Record<string, unknown> | undefined {
-  const { sqlite } = openDatabase();
+): Promise<Record<string, unknown> | undefined> {
   const targetId = id('tgt');
   const timestamp = now();
   const schemaJson = json(input.schema);
   const checksum = `sha256:${createHash('sha256').update(schemaJson).digest('hex')}`;
   try {
-    const adapter = sqlite
-      .prepare('SELECT active_draft_version_id FROM adapters WHERE id=?')
-      .get(adapterId) as { active_draft_version_id: string } | undefined;
+    const adapter = await queryGet('SELECT active_draft_version_id FROM adapters WHERE id=?', [adapterId]) as { active_draft_version_id: string } | undefined;
     if (!adapter) return undefined;
-    const versionRow = sqlite
-      .prepare(
-        "SELECT COALESCE(MAX(version),0)+1 version FROM target_schemas WHERE organisation_id='org_local' AND name=?",
-      )
-      .get(input.name) as { version: number };
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES (?,'org_local',?,?,?,?,'usr_local',?)",
-      )
-      .run(targetId, input.name, versionRow.version, schemaJson, checksum, timestamp);
-    sqlite
-      .prepare('UPDATE contract_versions SET target_schema_id=? WHERE id=?')
-      .run(targetId, adapter.active_draft_version_id);
-    appendAuditWith(sqlite, 'target_schema.created', 'target_schema', targetId, {
+    const versionRow = await queryGet("SELECT COALESCE(MAX(version),0)+1 version FROM target_schemas WHERE organisation_id='org_local' AND name=?", [input.name]) as { version: number };
+    await queryRun("INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES (?,'org_local',?,?,?,?,'usr_local',?)", [targetId, input.name, versionRow.version, schemaJson, checksum, timestamp]);
+    await queryRun('UPDATE contract_versions SET target_schema_id=? WHERE id=?', [targetId, adapter.active_draft_version_id]);
+    await appendAuditWith('target_schema.created', 'target_schema', targetId, {
       adapterId,
       name: input.name,
       version: versionRow.version,
     });
-    sqlite.exec('COMMIT');
-    return sqlite.prepare('SELECT * FROM target_schemas WHERE id=?').get(targetId) as Record<
+    return await queryGet('SELECT * FROM target_schemas WHERE id=?', [targetId]) as Record<
       string,
       unknown
     >;
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function getWorkspaceSettings(): {
+export async function getWorkspaceSettings(): Promise< {
   id: string;
   name: string;
   mode: 'personal' | 'team';
   policy: { approval: ApprovalPolicy };
-} {
-  const { sqlite } = openDatabase();
+}> {
   try {
-    const row = sqlite.prepare("SELECT * FROM organisations WHERE id='org_local'").get() as Record<
+    const row = await queryGet("SELECT * FROM organisations WHERE id='org_local'", []) as Record<
       string,
       unknown
     >;
@@ -1674,190 +1384,120 @@ export function getWorkspaceSettings(): {
       policy: { approval: policy.approval ?? (row.mode === 'team' ? 'one_reviewer' : 'self') },
     };
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function saveWorkspaceSettings(input: {
+export async function saveWorkspaceSettings(input: {
   name: string;
   mode: 'personal' | 'team';
   approval: ApprovalPolicy;
   actorId?: string;
-}): ReturnType<typeof getWorkspaceSettings> {
-  const { sqlite } = openDatabase();
+}): Promise<ReturnType<typeof getWorkspaceSettings>> {
   try {
     if (input.mode === 'team') {
-      const owner = sqlite
-        .prepare(
-          "SELECT COUNT(*) count FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND m.role='owner' AND u.status='active' AND u.password_hash IS NOT NULL AND u.password_hash<>''",
-        )
-        .get() as { count: number };
+      const owner = await queryGet("SELECT COUNT(*) count FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND m.role='owner' AND u.status='active' AND u.password_hash IS NOT NULL AND u.password_hash<>''", []) as { count: number };
       if (!owner.count) throw new Error('Team mode requires at least one owner with a password.');
     }
-    sqlite
-      .prepare(
-        "UPDATE organisations SET name=?,mode=?,policy_json=?,updated_at=? WHERE id='org_local'",
-      )
-      .run(input.name, input.mode, json({ approval: input.approval }), now());
-    appendAuditWith(
-      sqlite,
-      'security_policy.changed',
+    await queryRun("UPDATE organisations SET name=?,mode=?,policy_json=?,updated_at=? WHERE id='org_local'", [input.name, input.mode, json({ approval: input.approval }), now()]);
+    await appendAuditWith('security_policy.changed',
       'organisation',
       'org_local',
       { mode: input.mode, approval: input.approval },
       input.actorId,
     );
   } finally {
-    sqlite.close();
-  }
-  return getWorkspaceSettings();
+    }
+  return await getWorkspaceSettings();
 }
 
-export function listWorkspaceMembers(): WorkspaceActor[] {
-  const { sqlite } = openDatabase();
+export async function listWorkspaceMembers(): Promise<WorkspaceActor[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          "SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.status='active' ORDER BY u.created_at",
-        )
-        .all() as Record<string, unknown>[]
+      await queryAll("SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.status='active' ORDER BY u.created_at", []) as Record<string, unknown>[]
     ).map(mapActor);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function saveWorkspaceMember(input: {
+export async function saveWorkspaceMember(input: {
   email: string;
   displayName: string;
   passwordHash: string;
   role: WorkspaceRole;
   rawDataAccess: boolean;
   actorId: string;
-}): WorkspaceActor {
-  const { sqlite } = openDatabase();
+}): Promise<WorkspaceActor> {
   const userId = id('usr');
   const timestamp = now();
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO users(id,email,password_hash,display_name,status,created_at) VALUES (?,?,?,?, 'active',?) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash,display_name=excluded.display_name,status='active'",
-      )
-      .run(userId, input.email.toLowerCase(), input.passwordHash, input.displayName, timestamp);
-    const user = sqlite
-      .prepare('SELECT id FROM users WHERE email=?')
-      .get(input.email.toLowerCase()) as {
+    await queryRun("INSERT INTO users(id,email,password_hash,display_name,status,created_at) VALUES (?,?,?,?, 'active',?) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash,display_name=excluded.display_name,status='active'", [userId, input.email.toLowerCase(), input.passwordHash, input.displayName, timestamp]);
+    const user = await queryGet('SELECT id FROM users WHERE email=?', [input.email.toLowerCase()]) as {
       id: string;
     };
-    sqlite
-      .prepare(
-        "INSERT INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local',?,?,?,?) ON CONFLICT(organisation_id,user_id) DO UPDATE SET role=excluded.role,raw_data_access=excluded.raw_data_access",
-      )
-      .run(user.id, input.role, input.rawDataAccess ? 1 : 0, timestamp);
-    appendAuditWith(
-      sqlite,
-      'permission.changed',
+    await queryRun("INSERT INTO memberships(organisation_id,user_id,role,raw_data_access,created_at) VALUES ('org_local',?,?,?,?) ON CONFLICT(organisation_id,user_id) DO UPDATE SET role=excluded.role,raw_data_access=excluded.raw_data_access", [user.id, input.role, input.rawDataAccess ? 1 : 0, timestamp]);
+    await appendAuditWith('permission.changed',
       'user',
       user.id,
       { role: input.role, rawDataAccess: input.rawDataAccess },
       input.actorId,
     );
-    sqlite.exec('COMMIT');
     return mapActor(
-      sqlite
-        .prepare(
-          "SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.id=?",
-        )
-        .get(user.id) as Record<string, unknown>,
+      await queryGet("SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.id=?", [user.id]) as Record<string, unknown>,
     );
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function getUserForLogin(
+export async function getUserForLogin(
   email: string,
-): (WorkspaceActor & { passwordHash: string }) | undefined {
-  const { sqlite } = openDatabase();
+): Promise<(WorkspaceActor & { passwordHash: string }) | undefined> {
   try {
-    const row = sqlite
-      .prepare(
-        "SELECT u.id,u.email,u.display_name,u.password_hash,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.email=? AND u.status='active'",
-      )
-      .get(email.toLowerCase()) as Record<string, unknown> | undefined;
+    const row = await queryGet("SELECT u.id,u.email,u.display_name,u.password_hash,m.role,m.raw_data_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organisation_id='org_local' AND u.email=? AND u.status='active'", [email.toLowerCase()]) as Record<string, unknown> | undefined;
     return row ? { ...mapActor(row), passwordHash: String(row.password_hash ?? '') } : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createAuthSession(userId: string, tokenHash: string, expiresAt: string): string {
-  const { sqlite } = openDatabase();
+export async function createAuthSession(userId: string, tokenHash: string, expiresAt: string): Promise<string> {
   const sessionId = id('ses');
   const timestamp = now();
   try {
-    sqlite
-      .prepare(
-        'INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at,last_seen_at) VALUES (?,?,?,?,?,?)',
-      )
-      .run(sessionId, userId, tokenHash, expiresAt, timestamp, timestamp);
-    appendAuditWith(sqlite, 'auth.login', 'user', userId, { sessionId }, userId);
+    await queryRun('INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at,last_seen_at) VALUES (?,?,?,?,?,?)', [sessionId, userId, tokenHash, expiresAt, timestamp, timestamp]);
+    await appendAuditWith('auth.login', 'user', userId, { sessionId }, userId);
     return sessionId;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function actorForSession(tokenHash: string): WorkspaceActor | undefined {
-  const { sqlite } = openDatabase();
+export async function actorForSession(tokenHash: string): Promise<WorkspaceActor | undefined> {
   try {
-    const row = sqlite
-      .prepare(
-        "SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access,s.id session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=u.id AND m.organisation_id='org_local' WHERE s.token_hash=? AND s.expires_at>? AND u.status='active'",
-      )
-      .get(tokenHash, now()) as Record<string, unknown> | undefined;
+    const row = await queryGet("SELECT u.id,u.email,u.display_name,m.role,m.raw_data_access,s.id session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=u.id AND m.organisation_id='org_local' WHERE s.token_hash=? AND s.expires_at>? AND u.status='active'", [tokenHash, now()]) as Record<string, unknown> | undefined;
     if (!row) return undefined;
-    sqlite
-      .prepare('UPDATE auth_sessions SET last_seen_at=? WHERE id=?')
-      .run(now(), String(row.session_id));
+    await queryRun('UPDATE auth_sessions SET last_seen_at=? WHERE id=?', [now(), String(row.session_id)]);
     return mapActor(row);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function deleteAuthSession(tokenHash: string): boolean {
-  const { sqlite } = openDatabase();
+export async function deleteAuthSession(tokenHash: string): Promise<boolean> {
   try {
-    const row = sqlite
-      .prepare('SELECT id,user_id FROM auth_sessions WHERE token_hash=?')
-      .get(tokenHash) as { id: string; user_id: string } | undefined;
+    const row = await queryGet('SELECT id,user_id FROM auth_sessions WHERE token_hash=?', [tokenHash]) as { id: string; user_id: string } | undefined;
     if (!row) return false;
-    sqlite.prepare('DELETE FROM auth_sessions WHERE id=?').run(row.id);
-    appendAuditWith(sqlite, 'auth.logout', 'user', row.user_id, { sessionId: row.id }, row.user_id);
+    await queryRun('DELETE FROM auth_sessions WHERE id=?', [row.id]);
+    await appendAuditWith('auth.logout', 'user', row.user_id, { sessionId: row.id }, row.user_id);
     return true;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function attachSourceToDraft(adapterId: string, sourceId: string): boolean {
-  const { sqlite } = openDatabase();
+export async function attachSourceToDraft(adapterId: string, sourceId: string): Promise<boolean> {
   try {
-    const result = sqlite
-      .prepare(
-        'UPDATE contract_versions SET source_artifact_id=? WHERE id=(SELECT active_draft_version_id FROM adapters WHERE id=?)',
-      )
-      .run(sourceId, adapterId);
+    const result = await queryRun('UPDATE contract_versions SET source_artifact_id=? WHERE id=(SELECT active_draft_version_id FROM adapters WHERE id=?)', [sourceId, adapterId]);
     return Boolean(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 export type ContractVersionRecord = {
@@ -1874,30 +1514,22 @@ export type ContractVersionRecord = {
   publishedAt: string | null;
 };
 
-export function getContractVersion(contractId: string): ContractVersionRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getContractVersion(contractId: string): Promise<ContractVersionRecord | undefined> {
   try {
-    const row = sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(contractId) as
+    const row = await queryGet('SELECT * FROM contract_versions WHERE id=?', [contractId]) as
       Record<string, unknown> | undefined;
     return row ? mapContractVersion(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listContractVersions(adapterId: string): ContractVersionRecord[] {
-  const { sqlite } = openDatabase();
+export async function listContractVersions(adapterId: string): Promise<ContractVersionRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          "SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY CASE WHEN status='draft' THEN 0 ELSE 1 END,published_at DESC,created_at DESC",
-        )
-        .all(adapterId) as Record<string, unknown>[]
+      await queryAll("SELECT * FROM contract_versions WHERE adapter_id=? ORDER BY CASE WHEN status='draft' THEN 0 ELSE 1 END,published_at DESC,created_at DESC", [adapterId]) as Record<string, unknown>[]
     ).map(mapContractVersion);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 export type ApprovalRecord = {
@@ -1912,21 +1544,17 @@ export type ApprovalRecord = {
   createdAt: string;
 };
 
-export function requestContractApproval(contractId: string, actorId: string): boolean {
-  const { sqlite } = openDatabase();
+export async function requestContractApproval(contractId: string, actorId: string): Promise<boolean> {
   try {
-    const result = sqlite
-      .prepare("UPDATE contract_versions SET status='in_review' WHERE id=? AND status='draft'")
-      .run(contractId);
+    const result = await queryRun("UPDATE contract_versions SET status='in_review' WHERE id=? AND status='draft'", [contractId]);
     if (result.changes)
-      appendAuditWith(sqlite, 'approval.requested', 'contract_version', contractId, {}, actorId);
+      await appendAuditWith('approval.requested', 'contract_version', contractId, {}, actorId);
     return Boolean(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function recordContractApproval(input: {
+export async function recordContractApproval(input: {
   contractId: string;
   actorId: string;
   actorRole: WorkspaceRole;
@@ -1934,17 +1562,11 @@ export function recordContractApproval(input: {
   comment: string;
   contractChecksum: string;
   selfApproval: boolean;
-}): ApprovalRecord {
-  const { sqlite } = openDatabase();
+}): Promise<ApprovalRecord> {
   const approvalId = id('apr');
   const timestamp = now();
   try {
-    sqlite
-      .prepare(
-        'INSERT INTO approvals(id,contract_version_id,actor_id,actor_role,decision,comment,contract_checksum,self_approval,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      )
-      .run(
-        approvalId,
+    await queryRun('INSERT INTO approvals(id,contract_version_id,actor_id,actor_role,decision,comment,contract_checksum,self_approval,created_at) VALUES (?,?,?,?,?,?,?,?,?)', [approvalId,
         input.contractId,
         input.actorId,
         input.actorRole,
@@ -1952,11 +1574,8 @@ export function recordContractApproval(input: {
         input.comment,
         input.contractChecksum,
         input.selfApproval ? 1 : 0,
-        timestamp,
-      );
-    appendAuditWith(
-      sqlite,
-      `approval.${input.decision}`,
+        timestamp,]);
+    await appendAuditWith(`approval.${input.decision}`,
       'contract_version',
       input.contractId,
       {
@@ -1980,43 +1599,31 @@ export function recordContractApproval(input: {
       createdAt: timestamp,
     };
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listContractApprovals(contractId: string): ApprovalRecord[] {
-  const { sqlite } = openDatabase();
+export async function listContractApprovals(contractId: string): Promise<ApprovalRecord[]> {
   try {
     return (
-      sqlite
-        .prepare('SELECT * FROM approvals WHERE contract_version_id=? ORDER BY created_at,id')
-        .all(contractId) as Record<string, unknown>[]
+      await queryAll('SELECT * FROM approvals WHERE contract_version_id=? ORDER BY created_at,id', [contractId]) as Record<string, unknown>[]
     ).map(mapApproval);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function publishContractVersion(input: {
+export async function publishContractVersion(input: {
   contractId: string;
   semanticVersion: string;
   contract: Record<string, unknown>;
   actorId: string;
   expectedDraftChecksum: string;
-}): { published: ContractVersionRecord; draft: ContractVersionRecord } | undefined {
-  const { sqlite } = openDatabase();
+}): Promise< { published: ContractVersionRecord; draft: ContractVersionRecord } | undefined> {
   const draftId = id('ctv');
   const timestamp = now();
   const checksum = contractChecksum(input.contract);
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const current = sqlite
-      .prepare(
-        'SELECT cv.*,a.active_draft_version_id FROM contract_versions cv JOIN adapters a ON a.id=cv.adapter_id WHERE cv.id=?',
-      )
-      .get(input.contractId) as Record<string, unknown> | undefined;
+    const current = await queryGet('SELECT cv.*,a.active_draft_version_id FROM contract_versions cv JOIN adapters a ON a.id=cv.adapter_id WHERE cv.id=?', [input.contractId]) as Record<string, unknown> | undefined;
     if (!current || !['draft', 'in_review'].includes(String(current.status))) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
     const currentDraftChecksum = contractChecksum(
@@ -2029,7 +1636,6 @@ export function publishContractVersion(input: {
       String(current.active_draft_version_id) !== input.contractId ||
       currentDraftChecksum !== expectedDraftChecksum
     ) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
     const adapterId = String(current.adapter_id);
@@ -2044,72 +1650,47 @@ export function publishContractVersion(input: {
         ...(nextDraft.quality as Record<string, unknown>),
         reconciliation_exceptions: [],
       };
-    const publication = sqlite
-      .prepare(
-        "UPDATE contract_versions SET semantic_version=?,status='published',contract_json=?,checksum=?,published_at=? WHERE id=? AND contract_json=? AND status IN ('draft','in_review') AND EXISTS (SELECT 1 FROM adapters WHERE id=? AND active_draft_version_id=?)",
-      )
-      .run(
-        input.semanticVersion,
+    const publication = await queryRun("UPDATE contract_versions SET semantic_version=?,status='published',contract_json=?,checksum=?,published_at=? WHERE id=? AND contract_json=? AND status IN ('draft','in_review') AND EXISTS (SELECT 1 FROM adapters WHERE id=? AND active_draft_version_id=?)", [input.semanticVersion,
         canonicalJson(input.contract),
         checksum,
         timestamp,
         input.contractId,
         currentContractJson,
         adapterId,
-        input.contractId,
-      );
+        input.contractId,]);
     if (publication.changes !== 1) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
-    sqlite
-      .prepare(
-        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)",
-      )
-      .run(
-        draftId,
+    await queryRun("INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)", [draftId,
         adapterId,
         canonicalJson(nextDraft),
         current.source_artifact_id === null ? null : String(current.source_artifact_id),
         current.target_schema_id === null ? null : String(current.target_schema_id),
         input.actorId,
-        timestamp,
-      );
-    const adapterUpdate = sqlite
-      .prepare(
-        'UPDATE adapters SET latest_published_version_id=?,active_draft_version_id=?,updated_at=? WHERE id=? AND active_draft_version_id=?',
-      )
-      .run(input.contractId, draftId, timestamp, adapterId, input.contractId);
+        timestamp,]);
+    const adapterUpdate = await queryRun('UPDATE adapters SET latest_published_version_id=?,active_draft_version_id=?,updated_at=? WHERE id=? AND active_draft_version_id=?', [input.contractId, draftId, timestamp, adapterId, input.contractId]);
     if (adapterUpdate.changes !== 1) {
-      sqlite.exec('ROLLBACK');
       return undefined;
     }
-    appendAuditWith(
-      sqlite,
-      'contract.published',
+    await appendAuditWith('contract.published',
       'contract_version',
       input.contractId,
       { semanticVersion: input.semanticVersion, checksum, nextDraftId: draftId },
       input.actorId,
     );
-    const publishedRow = sqlite
-      .prepare('SELECT * FROM contract_versions WHERE id=?')
-      .get(input.contractId) as Record<string, unknown>;
-    const draftRow = sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(draftId) as
+    const publishedRow = await queryGet('SELECT * FROM contract_versions WHERE id=?', [input.contractId]) as Record<string, unknown>;
+    const draftRow = await queryGet('SELECT * FROM contract_versions WHERE id=?', [draftId]) as
       Record<string, unknown> | undefined;
     if (!draftRow) throw new Error('Publication did not create the next draft.');
-    sqlite.exec('COMMIT');
     return { published: mapContractVersion(publishedRow), draft: mapContractVersion(draftRow) };
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       /* transaction already completed */
     }
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 export type ClarificationRecord = {
@@ -2129,7 +1710,7 @@ export type ClarificationRecord = {
   answeredAt: string | null;
 };
 
-export function createClarification(input: {
+export async function createClarification(input: {
   contractId: string;
   mappingRuleId?: string;
   question: string;
@@ -2138,17 +1719,11 @@ export function createClarification(input: {
   responseSchema: Record<string, unknown>;
   sensitivity: 'public' | 'internal' | 'restricted';
   actorId: string;
-}): ClarificationRecord {
-  const { sqlite } = openDatabase();
+}): Promise<ClarificationRecord> {
   const itemId = id('clr');
   const timestamp = now();
   try {
-    sqlite
-      .prepare(
-        "INSERT INTO clarification_items(id,contract_version_id,mapping_rule_id,question,reason,context_json,response_schema_json,sensitivity,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,'open',?,?)",
-      )
-      .run(
-        itemId,
+    await queryRun("INSERT INTO clarification_items(id,contract_version_id,mapping_rule_id,question,reason,context_json,response_schema_json,sensitivity,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,'open',?,?)", [itemId,
         input.contractId,
         input.mappingRuleId ?? null,
         input.question,
@@ -2157,11 +1732,8 @@ export function createClarification(input: {
         json(input.responseSchema),
         input.sensitivity,
         input.actorId,
-        timestamp,
-      );
-    appendAuditWith(
-      sqlite,
-      'clarification.created',
+        timestamp,]);
+    await appendAuditWith('clarification.created',
       'clarification',
       itemId,
       {
@@ -2172,49 +1744,34 @@ export function createClarification(input: {
       input.actorId,
     );
     return mapClarification(
-      sqlite.prepare('SELECT * FROM clarification_items WHERE id=?').get(itemId) as Record<
+      await queryGet('SELECT * FROM clarification_items WHERE id=?', [itemId]) as Record<
         string,
         unknown
       >,
     );
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function listClarifications(contractId: string): ClarificationRecord[] {
-  const { sqlite } = openDatabase();
+export async function listClarifications(contractId: string): Promise<ClarificationRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          'SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
-        )
-        .all(contractId) as Record<string, unknown>[]
+      await queryAll('SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id', [contractId]) as Record<string, unknown>[]
     ).map(mapClarification);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function saveClarificationAnswers(
+export async function saveClarificationAnswers(
   contractId: string,
   answers: Array<{ id: string; answer: unknown; authorLabel: string; answeredAt: string }>,
   actorId: string,
   precondition: { expectedDecisionStateChecksum: string },
-): ClarificationRecord[] {
-  const { sqlite } = openDatabase();
+): Promise<ClarificationRecord[]> {
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const mutableDraft = sqlite
-      .prepare(
-        "SELECT cv.id,cv.contract_json FROM contract_versions cv JOIN adapters a ON a.id=cv.adapter_id WHERE cv.id=? AND a.active_draft_version_id=cv.id AND cv.status IN ('draft','in_review')",
-      )
-      .get(contractId) as { id: string; contract_json: string } | undefined;
+    const mutableDraft = await queryGet("SELECT cv.id,cv.contract_json FROM contract_versions cv JOIN adapters a ON a.id=cv.adapter_id WHERE cv.id=? AND a.active_draft_version_id=cv.id AND cv.status IN ('draft','in_review')", [contractId]) as { id: string; contract_json: string } | undefined;
     if (!mutableDraft) throw new Error(`Contract ${contractId} is not the active mutable draft.`);
-    const currentDecisionStateChecksum = decisionStateChecksumWith(
-      sqlite,
-      contractId,
+    const currentDecisionStateChecksum = await decisionStateChecksumWith(contractId,
       JSON.parse(mutableDraft.contract_json) as Record<string, unknown>,
     );
     const expectedDecisionStateChecksum =
@@ -2222,18 +1779,12 @@ export function saveClarificationAnswers(
     if (currentDecisionStateChecksum !== expectedDecisionStateChecksum)
       throw new Error('The Integration decision state changed after review.');
     for (const answer of answers) {
-      const result = sqlite
-        .prepare(
-          "UPDATE clarification_items SET answer_json=?,answered_by_label=?,answered_at=?,status='answered' WHERE id=? AND contract_version_id=? AND status='open' AND answered_at IS NULL",
-        )
-        .run(json(answer.answer), answer.authorLabel, answer.answeredAt, answer.id, contractId);
+      const result = await queryRun("UPDATE clarification_items SET answer_json=?,answered_by_label=?,answered_at=?,status='answered' WHERE id=? AND contract_version_id=? AND status='open' AND answered_at IS NULL", [json(answer.answer), answer.authorLabel, answer.answeredAt, answer.id, contractId]);
       if (!result.changes)
         throw new Error(
           `Clarification ${answer.id} is not an open clarification for this contract.`,
         );
-      appendAuditWith(
-        sqlite,
-        'clarification.imported',
+      await appendAuditWith('clarification.imported',
         'clarification',
         answer.id,
         {
@@ -2246,67 +1797,44 @@ export function saveClarificationAnswers(
       );
     }
     const records = (
-      sqlite
-        .prepare(
-          'SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
-        )
-        .all(contractId) as Record<string, unknown>[]
+      await queryAll('SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id', [contractId]) as Record<string, unknown>[]
     ).map(mapClarification);
-    sqlite.exec('COMMIT');
     return records;
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       /* transaction already completed */
     }
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function createDriftDraft(input: {
+export async function createDriftDraft(input: {
   publishedContractId: string;
   sourceArtifactId: string;
   report: unknown;
   actorId: string;
-}): ContractVersionRecord | undefined {
-  const { sqlite } = openDatabase();
+}): Promise<ContractVersionRecord | undefined> {
   const draftId = id('ctv');
   const timestamp = now();
   try {
-    const published = sqlite
-      .prepare(
-        "SELECT * FROM contract_versions WHERE id=? AND status IN ('published','superseded')",
-      )
-      .get(input.publishedContractId) as Record<string, unknown> | undefined;
+    const published = await queryGet("SELECT * FROM contract_versions WHERE id=? AND status IN ('published','superseded')", [input.publishedContractId]) as Record<string, unknown> | undefined;
     if (!published) return undefined;
     const contract = JSON.parse(String(published.contract_json)) as Record<string, unknown>;
     const metadata = (contract.metadata ?? {}) as Record<string, unknown>;
     contract.metadata = { ...metadata, status: 'draft' };
     contract.approvals = { policy: 'self', records: [] };
     contract.drift = input.report;
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)",
-      )
-      .run(
-        draftId,
+    await queryRun("INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)", [draftId,
         String(published.adapter_id),
         canonicalJson(contract),
         input.sourceArtifactId,
         published.target_schema_id === null ? null : String(published.target_schema_id),
         input.actorId,
-        timestamp,
-      );
-    sqlite
-      .prepare('UPDATE adapters SET active_draft_version_id=?,updated_at=? WHERE id=?')
-      .run(draftId, timestamp, String(published.adapter_id));
-    appendAuditWith(
-      sqlite,
-      'drift.detected',
+        timestamp,]);
+    await queryRun('UPDATE adapters SET active_draft_version_id=?,updated_at=? WHERE id=?', [draftId, timestamp, String(published.adapter_id)]);
+    await appendAuditWith('drift.detected',
       'contract_version',
       draftId,
       {
@@ -2316,19 +1844,16 @@ export function createDriftDraft(input: {
       },
       input.actorId,
     );
-    sqlite.exec('COMMIT');
     return mapContractVersion(
-      sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(draftId) as Record<
+      await queryGet('SELECT * FROM contract_versions WHERE id=?', [draftId]) as Record<
         string,
         unknown
       >,
     );
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 export type ExecutionRecord = {
@@ -2360,7 +1885,7 @@ export type ExecutionRecord = {
   cancellationRequested: boolean;
 };
 
-export function createExecution(input: {
+export async function createExecution(input: {
   contractVersionId: string;
   sourceArtifactId?: string;
   inputPath: string;
@@ -2371,28 +1896,19 @@ export function createExecution(input: {
   includeLineage: boolean;
   idempotencyKey?: string;
   actorId: string;
-}): ExecutionRecord | undefined {
-  const { sqlite } = openDatabase();
+}): Promise<ExecutionRecord | undefined> {
   const executionId = id('exe');
   const jobId = id('job');
   const traceId = id('trc');
   const timestamp = now();
   try {
     if (input.idempotencyKey) {
-      const existing = getExecutionByIdempotencyKeyWith(sqlite, input.idempotencyKey);
+      const existing = await getExecutionByIdempotencyKeyWith(input.idempotencyKey);
       if (existing) return existing;
     }
-    const contract = sqlite
-      .prepare('SELECT status FROM contract_versions WHERE id=?')
-      .get(input.contractVersionId) as { status: string } | undefined;
+    const contract = await queryGet('SELECT status FROM contract_versions WHERE id=?', [input.contractVersionId]) as { status: string } | undefined;
     if (!contract) return undefined;
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO jobs(id,type,status,payload,progress,trace_id,created_at,updated_at) VALUES (?,'execute_contract','queued',?,0,?,?,?)",
-      )
-      .run(
-        jobId,
+    await queryRun("INSERT INTO jobs(id,type,status,payload,progress,trace_id,created_at,updated_at) VALUES (?,'execute_contract','queued',?,0,?,?,?)", [jobId,
         json({
           executionId,
           inputPath: input.inputPath,
@@ -2403,14 +1919,8 @@ export function createExecution(input: {
         }),
         traceId,
         timestamp,
-        timestamp,
-      );
-    sqlite
-      .prepare(
-        "INSERT INTO executions(id,contract_version_id,source_artifact_id,job_id,status,production,output_format,input_filename,idempotency_key,expires_at,trace_id,created_by,created_at) VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
-      )
-      .run(
-        executionId,
+        timestamp,]);
+    await queryRun("INSERT INTO executions(id,contract_version_id,source_artifact_id,job_id,status,production,output_format,input_filename,idempotency_key,expires_at,trace_id,created_by,created_at) VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?)", [executionId,
         input.contractVersionId,
         input.sourceArtifactId ?? null,
         jobId,
@@ -2421,11 +1931,8 @@ export function createExecution(input: {
         new Date(Date.now() + 86_400_000).toISOString(),
         traceId,
         input.actorId,
-        timestamp,
-      );
-    appendAuditWith(
-      sqlite,
-      'execution.queued',
+        timestamp,]);
+    await appendAuditWith('execution.queued',
       'execution',
       executionId,
       {
@@ -2436,95 +1943,62 @@ export function createExecution(input: {
       },
       input.actorId,
     );
-    sqlite.exec('COMMIT');
     return mapExecution(
-      sqlite
-        .prepare(
-          'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.id=?',
-        )
-        .get(executionId) as Record<string, unknown>,
+      await queryGet('SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.id=?', [executionId]) as Record<string, unknown>,
     );
   } catch (error) {
     try {
-      sqlite.exec('ROLLBACK');
-    } catch {
+      } catch {
       /* no transaction */
     }
     throw error;
   } finally {
     try {
-      sqlite.close();
-    } catch {
+      } catch {
       /* already closed */
     }
   }
 }
 
-export function getExecutionByIdempotencyKey(key: string): ExecutionRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getExecutionByIdempotencyKey(key: string): Promise<ExecutionRecord | undefined> {
   try {
-    return getExecutionByIdempotencyKeyWith(sqlite, key);
+    return await getExecutionByIdempotencyKeyWith(key);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-function getExecutionByIdempotencyKeyWith(
-  sqlite: ReturnType<typeof openDatabase>['sqlite'],
-  key: string,
-): ExecutionRecord | undefined {
-  const row = sqlite
-    .prepare(
-      'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.idempotency_key=?',
-    )
-    .get(key) as Record<string, unknown> | undefined;
+async function getExecutionByIdempotencyKeyWith(key: string,
+): Promise<ExecutionRecord | undefined> {
+  const row = await queryGet('SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.idempotency_key=?', [key]) as Record<string, unknown> | undefined;
   return row ? mapExecution(row) : undefined;
 }
 
-export function getExecution(executionId: string): ExecutionRecord | undefined {
-  const { sqlite } = openDatabase();
+export async function getExecution(executionId: string): Promise<ExecutionRecord | undefined> {
   try {
-    const row = sqlite
-      .prepare(
-        'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.id=?',
-      )
-      .get(executionId) as Record<string, unknown> | undefined;
+    const row = await queryGet('SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id WHERE e.id=?', [executionId]) as Record<string, unknown> | undefined;
     return row ? mapExecution(row) : undefined;
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function listExecutions(limit = 100): ExecutionRecord[] {
-  const { sqlite } = openDatabase();
+export async function listExecutions(limit = 100): Promise<ExecutionRecord[]> {
   try {
     return (
-      sqlite
-        .prepare(
-          'SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id ORDER BY e.created_at DESC LIMIT ?',
-        )
-        .all(Math.min(500, Math.max(1, limit))) as Record<string, unknown>[]
+      await queryAll('SELECT e.*,j.progress,j.cancellation_requested FROM executions e JOIN jobs j ON j.id=e.job_id ORDER BY e.created_at DESC LIMIT ?', [Math.min(500, Math.max(1, limit))]) as Record<string, unknown>[]
     ).map(mapExecution);
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function cancelExecution(executionId: string, actorId: string): boolean {
-  const { sqlite } = openDatabase();
+export async function cancelExecution(executionId: string, actorId: string): Promise<boolean> {
   try {
-    const result = sqlite
-      .prepare(
-        "UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE id=(SELECT job_id FROM executions WHERE id=?) AND status IN ('queued','running')",
-      )
-      .run(now(), executionId);
+    const result = await queryRun("UPDATE jobs SET cancellation_requested=1,updated_at=? WHERE id=(SELECT job_id FROM executions WHERE id=?) AND status IN ('queued','running')", [now(), executionId]);
     if (result.changes)
-      appendAuditWith(sqlite, 'execution.cancel_requested', 'execution', executionId, {}, actorId);
+      await appendAuditWith('execution.cancel_requested', 'execution', executionId, {}, actorId);
     return Boolean(result.changes);
   } finally {
-    sqlite.close();
-  }
+    }
 }
-export function executionArtifactPaths(executionId: string): string[] | undefined {
-  const record = getExecution(executionId);
+export async function executionArtifactPaths(executionId: string): Promise<string[] | undefined> {
+  const record = await getExecution(executionId);
   if (!record) return undefined;
   return [
     record.outputPath,
@@ -2534,34 +2008,26 @@ export function executionArtifactPaths(executionId: string): string[] | undefine
     record.rejectedPath,
   ].filter((item): item is string => Boolean(item));
 }
-export function deleteExecution(executionId: string, actorId: string): boolean {
-  const { sqlite } = openDatabase();
+export async function deleteExecution(executionId: string, actorId: string): Promise<boolean> {
   try {
-    sqlite.exec('BEGIN IMMEDIATE');
-    const existing = sqlite.prepare('SELECT job_id FROM executions WHERE id=?').get(executionId) as
+    const existing = await queryGet('SELECT job_id FROM executions WHERE id=?', [executionId]) as
       { job_id: string } | undefined;
     if (!existing) {
-      sqlite.exec('ROLLBACK');
       return false;
     }
-    const result = sqlite.prepare('DELETE FROM executions WHERE id=?').run(executionId);
-    sqlite.prepare('DELETE FROM jobs WHERE id=?').run(existing.job_id);
-    appendAuditWith(
-      sqlite,
-      'execution.deleted',
+    const result = await queryRun('DELETE FROM executions WHERE id=?', [executionId]);
+    await queryRun('DELETE FROM jobs WHERE id=?', [existing.job_id]);
+    await appendAuditWith('execution.deleted',
       'execution',
       executionId,
       { artifactsDeleted: true },
       actorId,
     );
-    sqlite.exec('COMMIT');
     return Boolean(result.changes);
   } catch (error) {
-    sqlite.exec('ROLLBACK');
     throw error;
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 function mapExecution(row: Record<string, unknown>): ExecutionRecord {
@@ -2607,21 +2073,16 @@ export type AuditRecord = {
   createdAt: string;
 };
 
-export function listAuditEvents(
+export async function listAuditEvents(
   input: {
     action?: string;
     subjectId?: string;
     limit?: number;
     before?: string;
   } = {},
-): { events: AuditRecord[]; chainValid: boolean } {
-  const { sqlite } = openDatabase();
+): Promise< { events: AuditRecord[]; chainValid: boolean }> {
   try {
-    const all = sqlite
-      .prepare(
-        "SELECT rowid audit_sequence,* FROM audit_events WHERE organisation_id='org_local' ORDER BY rowid",
-      )
-      .all() as Record<string, unknown>[];
+    const all = await queryAll("SELECT row_number() over (order by created_at, id) as audit_sequence,* FROM audit_events WHERE organisation_id='org_local' ORDER BY created_at, id", []) as Record<string, unknown>[];
     const chainValid = verifyAuditRows(all);
     const filtered = all.filter(
       (row) =>
@@ -2637,23 +2098,20 @@ export function listAuditEvents(
       chainValid,
     };
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
-export function appendAudit(
+export async function appendAudit(
   action: string,
   subjectType: string,
   subjectId: string,
   metadata: unknown,
   actorId: string,
-): void {
-  const { sqlite } = openDatabase();
+): Promise<void> {
   try {
-    appendAuditWith(sqlite, action, subjectType, subjectId, metadata, actorId);
+    await appendAuditWith(action, subjectType, subjectId, metadata, actorId);
   } finally {
-    sqlite.close();
-  }
+    }
 }
 
 function mapActor(row: Record<string, unknown>): WorkspaceActor {
@@ -2752,19 +2210,13 @@ function verifyAuditRows(rows: Record<string, unknown>[]): boolean {
   return true;
 }
 
-export function appendAuditWith(
-  sqlite: ReturnType<typeof openDatabase>['sqlite'],
-  action: string,
+export async function appendAuditWith(action: string,
   subjectType: string,
   subjectId: string,
   metadata: unknown,
   actorId = 'usr_local',
-): void {
-  const previous = sqlite
-    .prepare(
-      "SELECT event_hash FROM audit_events WHERE organisation_id='org_local' ORDER BY rowid DESC LIMIT 1",
-    )
-    .get() as { event_hash: string } | undefined;
+): Promise<void> {
+  const previous = await queryGet("SELECT event_hash FROM audit_events WHERE organisation_id='org_local' ORDER BY created_at DESC, id DESC LIMIT 1", []) as { event_hash: string } | undefined;
   const eventId = id('aud');
   const timestamp = now();
   const metadataJson = json(metadata);
@@ -2781,12 +2233,7 @@ export function appendAuditWith(
       ].join('|'),
     )
     .digest('hex');
-  sqlite
-    .prepare(
-      "INSERT INTO audit_events(id,organisation_id,actor_id,action,subject_type,subject_id,metadata_json,previous_hash,event_hash,created_at) VALUES (?,'org_local',?,?,?,?,?,?,?,?)",
-    )
-    .run(
-      eventId,
+  await queryRun("INSERT INTO audit_events(id,organisation_id,actor_id,action,subject_type,subject_id,metadata_json,previous_hash,event_hash,created_at) VALUES (?,'org_local',?,?,?,?,?,?,?,?)", [eventId,
       actorId,
       action,
       subjectType,
@@ -2794,6 +2241,5 @@ export function appendAuditWith(
       metadataJson,
       previous?.event_hash ?? null,
       hash,
-      timestamp,
-    );
+      timestamp,]);
 }

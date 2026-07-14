@@ -14,7 +14,7 @@ import {
   getAdapter,
   getIntegrationRecord,
   migrateDatabase,
-  openDatabase,
+  queryRun,
   saveAIProviderConfig,
   saveMappingDraft,
 } from '@morphism/database';
@@ -25,18 +25,18 @@ import { providerConfigurationRevision } from './provider-revision.js';
 
 const homes: string[] = [];
 
-function saveCurrentMappingDraft(
+async function saveCurrentMappingDraft(
   integrationId: string,
   input: { mappings: unknown[]; ignoredSources: Array<{ name: string; reason?: string }> },
 ) {
-  const workspace = getAdapter(integrationId)!;
-  return saveMappingDraft(integrationId, input, 'usr_local', {
+  const workspace = (await getAdapter(integrationId))!;
+  return await saveMappingDraft(integrationId, input, 'usr_local', {
     activeDraftVersionId: workspace.adapter.activeDraftVersionId,
     expectedDraftChecksum: contractChecksum(workspace.draft),
   });
 }
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.MORPHISM_HOME;
   delete process.env.MORPHISM_OPENAI_API_KEY;
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
@@ -50,12 +50,12 @@ describe('Integration facade', () => {
     process.env.MORPHISM_OPENAI_API_KEY = 'test-only-provider-key';
     migrateDatabase();
 
-    const provider = saveAIProviderConfig({
+    const provider = await saveAIProviderConfig({
       provider: 'openai',
       model: 'gpt-5-mini',
       config: { privacyAcknowledged: true },
     });
-    const callId = createAICall({
+    const callId = await createAICall({
       providerConfigId: provider.id,
       task: 'connection_test',
       promptTemplateVersion: 'connection-v1',
@@ -70,7 +70,7 @@ describe('Integration facade', () => {
         ),
       },
     });
-    finishAICall(callId, {
+    await finishAICall(callId, {
       status: 'received',
       responseFingerprint: 'sha256:verified',
       metadata: {
@@ -122,8 +122,8 @@ describe('Integration facade', () => {
     expect(list.body).not.toContain('adapter');
     expect(list.body).not.toContain('encryptedSecret');
 
-    const collection = createProject({ name: 'Legacy Collection' });
-    const collectionIntegration = createIntegration({
+    const collection = await createProject({ name: 'Legacy Collection' });
+    const collectionIntegration = await createIntegration({
       name: 'Collection-scoped Integration',
       projectId: collection.id,
     });
@@ -197,8 +197,8 @@ describe('Integration facade', () => {
     });
     expect(invalidDescriptor.statusCode).toBe(400);
 
-    const other = createIntegration({ name: 'Unrelated Integration' });
-    const unrelatedSource = createSourceArtifact({
+    const other = await createIntegration({ name: 'Unrelated Integration' });
+    const unrelatedSource = await createSourceArtifact({
       adapterId: other.id,
       filename: 'unrelated.json',
       format: 'json',
@@ -208,7 +208,7 @@ describe('Integration facade', () => {
       tempPath: join(home, 'unrelated.json'),
       mimeType: 'application/json',
     });
-    const unrelatedTarget = attachTargetSchema(other.id, {
+    const unrelatedTarget = await attachTargetSchema(other.id, {
       name: 'Unrelated destination',
       schema: { type: 'object', properties: { id: { type: 'string' } } },
     });
@@ -285,7 +285,7 @@ describe('Integration facade', () => {
       capabilities: { githubPullRequest: false, liveVerification: false },
     });
 
-    saveCurrentMappingDraft(integrationId, {
+    await saveCurrentMappingDraft(integrationId, {
       mappings: [
         {
           id: 'map_sku',
@@ -338,8 +338,8 @@ describe('Integration facade', () => {
       error: { message: expect.stringMatching(/source.*destination|destination.*source/i) },
     });
 
-    const integrationRecord = getIntegrationRecord(integrationId)!;
-    const clarification = createClarification({
+    const integrationRecord = (await getIntegrationRecord(integrationId))!;
+    const clarification = await createClarification({
       contractId: integrationRecord.activeDraftVersionId,
       question: 'Is item_code the canonical SKU?',
       reason: 'The identifier semantics must be confirmed.',
@@ -399,7 +399,7 @@ describe('Integration facade', () => {
       ).statusCode,
     ).toBe(204);
 
-    saveAIProviderConfig({
+    await saveAIProviderConfig({
       id: provider.id,
       provider: 'openai',
       model: 'gpt-5',
@@ -430,7 +430,7 @@ describe('Integration facade', () => {
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const integration = createIntegration({ name: 'Unconfigured Integration' });
+    const integration = await createIntegration({ name: 'Unconfigured Integration' });
     const app = await buildApp();
 
     const bodyless = await app.inject({
@@ -461,8 +461,8 @@ describe('Integration facade', () => {
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const integration = createIntegration({ name: 'Missing required target' });
-    const source = createSourceArtifact({
+    const integration = await createIntegration({ name: 'Missing required target' });
+    const source = await createSourceArtifact({
       adapterId: integration.id,
       filename: 'source.json',
       format: 'json',
@@ -472,7 +472,7 @@ describe('Integration facade', () => {
       tempPath: join(home, 'temp', 'source.json'),
       mimeType: 'application/json',
     });
-    attachTargetSchema(integration.id, {
+    await attachTargetSchema(integration.id, {
       name: 'Required target',
       schema: {
         type: 'object',
@@ -486,11 +486,7 @@ describe('Integration facade', () => {
         required: ['profile'],
       },
     });
-    const database = openDatabase();
-    database.sqlite
-      .prepare("UPDATE source_artifacts SET status='ready' WHERE id=?")
-      .run(source.id);
-    database.sqlite.close();
+    await queryRun("UPDATE morphism.source_artifacts SET status='ready' WHERE id=?", [source.id]);
     const app = await buildApp();
 
     const decisions = await app.inject({
@@ -532,44 +528,34 @@ describe('Integration facade', () => {
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const project = createProject({ name: 'Large collection' });
-    const database = openDatabase();
-    const adapterInsert = database.sqlite.prepare(
-      'INSERT INTO adapters(id,project_id,name,description,active_draft_version_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)',
-    );
-    const contractInsert = database.sqlite.prepare(
-      "INSERT INTO contract_versions(id,adapter_id,status,contract_json,created_by,created_at) VALUES (?,?,'draft',?,'usr_local',?)",
-    );
-    const metadataInsert = database.sqlite.prepare(
-      "INSERT INTO integration_metadata(integration_id,status,setup_completed,created_at,updated_at) VALUES (?,'active',0,?,?)",
-    );
-    database.sqlite.exec('BEGIN IMMEDIATE');
+    const project = await createProject({ name: 'Large collection' });
+
+    const adapterRows: string[] = [];
+    const contractRows: string[] = [];
+    const metadataRows: string[] = [];
     for (let index = 0; index < 500; index += 1) {
       const integrationId = `adp_perf_${String(index).padStart(3, '0')}`;
       const contractId = `ctv_perf_${String(index).padStart(3, '0')}`;
       const createdAt = `2026-07-14T00:${String(index % 60).padStart(2, '0')}:00.000Z`;
-      adapterInsert.run(
-        integrationId,
-        project.id,
-        `Integration ${index}`,
-        'Performance fixture',
-        contractId,
-        createdAt,
-        createdAt,
-      );
-      contractInsert.run(
-        contractId,
-        integrationId,
-        JSON.stringify({
-          spec: 'morphism.contract.v1',
-          metadata: { name: `Integration ${index}`, version: '0.1.0', status: 'draft' },
-        }),
-        createdAt,
-      );
-      metadataInsert.run(integrationId, createdAt, createdAt);
+      const contractJson = JSON.stringify({
+        spec: 'morphism.contract.v1',
+        metadata: { name: `Integration ${index}`, version: '0.1.0', status: 'draft' },
+      }).replaceAll("'", "''");
+
+      adapterRows.push(`('${integrationId}', '${project.id}', 'Integration ${index}', 'Performance fixture', NULL, '${createdAt}', '${createdAt}')`);
+      contractRows.push(`('${contractId}', '${integrationId}', 'draft', '${contractJson}', 'usr_local', '${createdAt}')`);
+      metadataRows.push(`('${integrationId}', 'active', 0, '${createdAt}', '${createdAt}')`);
     }
-    database.sqlite.exec('COMMIT');
-    database.sqlite.close();
+
+    await queryRun(`INSERT INTO morphism.adapters (id, project_id, name, description, active_draft_version_id, created_at, updated_at) VALUES ${adapterRows.join(', ')}`);
+    await queryRun(`INSERT INTO morphism.contract_versions (id, adapter_id, status, contract_json, created_by, created_at) VALUES ${contractRows.join(', ')}`);
+    await queryRun(`
+      UPDATE morphism.adapters
+      SET active_draft_version_id = 'ctv_perf_' || substring(id from 10)
+      WHERE id LIKE 'adp_perf_%'
+    `);
+    await queryRun(`INSERT INTO morphism.integration_metadata (integration_id, status, setup_completed, created_at, updated_at) VALUES ${metadataRows.join(', ')}`);
+
     const app = await buildApp();
 
     const startedAt = performance.now();

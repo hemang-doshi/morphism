@@ -7,8 +7,7 @@ import {
   cleanupExpiredRuntimeTempInputs,
   cleanupIntegrationDeletionQuarantine,
   failUnfinishedAIAnalysisTasksOnRestart,
-  migrateDatabase,
-  openDatabase,
+  queryGet,
 } from '@morphism/database';
 import { API_VERSION, type HealthStatus } from '@morphism/domain';
 import { registerRoutes, type RouteDependencies } from './routes.js';
@@ -27,14 +26,22 @@ function configuredUIOrigins(): string[] {
 }
 
 export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
-  // The API may be restarted by the dev watcher after database code changes,
-  // without re-running the top-level dev command that normally migrates first.
-  migrateDatabase();
+  // Verify Supabase connectivity before accepting requests. The schema is
+  // managed by Supabase migrations (supabase/migrations/*.sql), not by this
+  // process. If the schema is not initialized, fail fast with a clear message.
+  const schemaRow = await queryGet(
+    "SELECT value FROM system_state WHERE key = 'schema_version'",
+  ) as { value: string } | undefined;
+  if (!schemaRow) {
+    throw new Error(
+      'Supabase schema not initialized — run `supabase db push` or apply migrations before starting the API.',
+    );
+  }
   // Session-only BYOK credentials cannot survive a process restart. Make any
   // interrupted task explicit instead of leaving it apparently in progress.
-  failUnfinishedAIAnalysisTasksOnRestart();
-  cleanupExpiredRuntimeTempInputs();
-  cleanupIntegrationDeletionQuarantine();
+  await failUnfinishedAIAnalysisTasksOnRestart();
+  await cleanupExpiredRuntimeTempInputs();
+  await cleanupIntegrationDeletionQuarantine();
   const app = Fastify({
     logger: {
       level: process.env.LOG_LEVEL ?? 'info',
@@ -87,11 +94,10 @@ export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
       },
     },
     async (): Promise<HealthStatus> => {
-      const { sqlite } = openDatabase();
-      const row = sqlite
-        .prepare('SELECT value FROM system_state WHERE key = ?')
-        .get('schema_version');
-      sqlite.close();
+      const row = await queryGet(
+        'SELECT value FROM system_state WHERE key = ?',
+        ['schema_version'],
+      ) as { value: string } | undefined;
       return {
         status: row ? 'ok' : 'degraded',
         service: 'api',

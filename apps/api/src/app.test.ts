@@ -12,8 +12,8 @@ import {
   createSourceArtifact,
   getContractVersion,
   migrateDatabase,
-  openDatabase,
   publishContractVersion,
+  queryRun,
 } from '@morphism/database';
 import { parseContractYaml } from '@morphism/contract';
 import { contractChecksum } from '@morphism/governance';
@@ -36,7 +36,7 @@ async function waitForAIAnalysisTask(
   throw new Error(`AI analysis task ${taskId} did not complete in time.`);
 }
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.MORPHISM_HOME;
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
@@ -70,9 +70,9 @@ describe('local API foundation', () => {
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const project = createProject({ name: 'Privacy boundary' });
-    const adapter = createAdapter(project.id, { name: 'Private catalogue' })!;
-    const source = createSourceArtifact({
+    const project = await createProject({ name: 'Privacy boundary' });
+    const adapter = (await createAdapter(project.id, { name: 'Private catalogue' }))!;
+    const source = await createSourceArtifact({
       adapterId: adapter.id,
       filename: 'private.json',
       format: 'json',
@@ -82,12 +82,9 @@ describe('local API foundation', () => {
       tempPath: join(home, 'private.json'),
       mimeType: 'application/json',
     });
-    const database = openDatabase();
-    database.sqlite
-      .prepare(
-        "UPDATE source_artifacts SET status='ready',encrypted_path=?,profile_json=? WHERE id=?",
-      )
-      .run(
+    await queryRun(
+      "UPDATE morphism.source_artifacts SET status='ready',encrypted_path=?,profile_json=? WHERE id=?",
+      [
         join(home, 'retained', 'private.enc'),
         JSON.stringify({
           rowCount: 1,
@@ -109,8 +106,8 @@ describe('local API foundation', () => {
           ],
         }),
         source.id,
-      );
-    database.sqlite.close();
+      ]
+    );
 
     const app = await buildApp();
     const rawResponse = await app.inject({
@@ -121,11 +118,10 @@ describe('local API foundation', () => {
     expect(rawResponse.json().sources[0]).not.toHaveProperty('encryptedPath');
     expect(rawResponse.body).not.toContain(join(home, 'retained'));
 
-    const restricted = openDatabase();
-    restricted.sqlite
-      .prepare("UPDATE memberships SET raw_data_access=0 WHERE user_id='usr_local'")
-      .run();
-    restricted.sqlite.close();
+    await queryRun(
+      "UPDATE morphism.memberships SET raw_data_access=0 WHERE user_id='usr_local'",
+      []
+    );
 
     const redactedResponse = await app.inject({
       method: 'GET',
@@ -168,9 +164,9 @@ describe('local API foundation', () => {
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const project = createProject({ name: 'Restricted portability' });
-    const adapter = createAdapter(project.id, { name: 'Private export' })!;
-    const source = createSourceArtifact({
+    const project = await createProject({ name: 'Restricted portability' });
+    const adapter = (await createAdapter(project.id, { name: 'Private export' }))!;
+    const source = await createSourceArtifact({
       adapterId: adapter.id,
       filename: 'private.json',
       format: 'json',
@@ -180,10 +176,9 @@ describe('local API foundation', () => {
       tempPath: join(home, 'private-export.json'),
       mimeType: 'application/json',
     });
-    const database = openDatabase();
-    database.sqlite
-      .prepare("UPDATE source_artifacts SET status='ready',profile_json=? WHERE id=?")
-      .run(
+    await queryRun(
+      "UPDATE morphism.source_artifacts SET status='ready',profile_json=? WHERE id=?",
+      [
         JSON.stringify({
           fields: [
             {
@@ -195,8 +190,8 @@ describe('local API foundation', () => {
           previewRows: [],
         }),
         source.id,
-      );
-    database.sqlite.close();
+      ]
+    );
 
     const app = await buildApp();
     for (const member of [
@@ -295,51 +290,27 @@ describe('local API foundation', () => {
     await app.close();
   });
 
-  it('migrates a stale local database before routes use newly added tables', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'morphism-api-stale-database-'));
-    homes.push(home);
-    process.env.MORPHISM_HOME = home;
-    migrateDatabase();
-
-    const stale = openDatabase();
-    stale.sqlite.exec("DROP TABLE ai_analysis_tasks; UPDATE system_state SET value='0008' WHERE key='schema_version';");
-    stale.sqlite.close();
-
-    const app = await buildApp();
-    const migrated = openDatabase();
-    expect(
-      migrated.sqlite
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ai_analysis_tasks'")
-        .get(),
-    ).toEqual({ name: 'ai_analysis_tasks' });
-    expect(
-      migrated.sqlite.prepare("SELECT value FROM system_state WHERE key='schema_version'").get(),
-    ).toEqual({ value: '0010' });
-    migrated.sqlite.close();
-    await app.close();
-  });
-
   it('queues an idempotent production execution, runs it in the worker, and serves verifiable artifacts', async () => {
     const home = mkdtempSync(join(tmpdir(), 'morphism-api-execution-'));
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const project = createProject({ name: 'Execution test' });
-    const adapter = createAdapter(project.id, { name: 'Supplier catalogue' })!;
-    const draft = getContractVersion(adapter.activeDraftVersionId)!;
+    const project = await createProject({ name: 'Execution test' });
+    const adapter = (await createAdapter(project.id, { name: 'Supplier catalogue' }))!;
+    const draft = (await getContractVersion(adapter.activeDraftVersionId))!;
     const example = parseContractYaml(
       readFileSync(
         new URL('../../../examples/supplier-catalogue/contract.yaml', import.meta.url),
         'utf8',
       ),
     );
-    const published = publishContractVersion({
+    const published = (await publishContractVersion({
       contractId: draft.id,
       semanticVersion: '1.0.0',
       contract: { ...example, metadata: { ...example.metadata, status: 'published' } },
       actorId: 'usr_local',
       expectedDraftChecksum: contractChecksum(draft.contract),
-    })!.published;
+    }))!.published;
     const app = await buildApp();
     const boundary = '----morphism-execution-test';
     const input = readFileSync(
@@ -379,10 +350,14 @@ describe('local API foundation', () => {
     );
     let workerOutput = '';
     worker.stdout.on('data', (chunk) => {
-      workerOutput += String(chunk);
+      const msg = String(chunk);
+      workerOutput += msg;
+      console.log('WORKER STDOUT:', msg);
     });
     worker.stderr.on('data', (chunk) => {
-      workerOutput += String(chunk);
+      const msg = String(chunk);
+      workerOutput += msg;
+      console.error('WORKER STDERR:', msg);
     });
     let completed: Record<string, unknown> | undefined;
     for (let attempt = 0; attempt < 80; attempt += 1) {
@@ -437,12 +412,7 @@ describe('local API foundation', () => {
     await app.close();
   }, 15_000);
 
-  it('reports database health with the public schema', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'morphism-api-test-'));
-    homes.push(home);
-    process.env.MORPHISM_HOME = home;
-    migrateDatabase();
-
+  it('reports database health via Supabase connectivity', async () => {
     const app = await buildApp();
     const response = await app.inject({ method: 'GET', url: '/health' });
     await app.close();
@@ -521,7 +491,7 @@ describe('local API foundation', () => {
     });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().error.message).toMatch(/arrays/i);
-    const source = createSourceArtifact({
+    const source = await createSourceArtifact({
       adapterId: adapter.id,
       filename: 'source.csv',
       format: 'csv',
@@ -531,12 +501,9 @@ describe('local API foundation', () => {
       tempPath: join(home, 'source.csv'),
       mimeType: 'text/csv',
     });
-    const { sqlite } = openDatabase();
-    sqlite
-      .prepare(
-        "UPDATE source_artifacts SET status='ready',profile_json=?,row_count=2,field_count=2 WHERE id=?",
-      )
-      .run(
+    await queryRun(
+      "UPDATE morphism.source_artifacts SET status='ready',profile_json=?,row_count=2,field_count=2 WHERE id=?",
+      [
         JSON.stringify({
           rowCount: 2,
           fieldCount: 2,
@@ -574,8 +541,8 @@ describe('local API foundation', () => {
           fingerprint: 'sha256:test',
         }),
         source.id,
-      );
-    sqlite.close();
+      ]
+    );
     const suggestions = await app.inject({
       method: 'POST',
       url: `/api/v1/adapters/${adapter.id}/suggestions/heuristic`,
@@ -766,7 +733,7 @@ describe('local API foundation', () => {
         value: [{ path: 'price.amount', type: 'decimal', required: true, nullable: false }],
       },
     });
-    const source = createSourceArtifact({
+    const source = await createSourceArtifact({
       adapterId: adapter.id,
       filename: 'source.csv',
       format: 'csv',
@@ -776,12 +743,9 @@ describe('local API foundation', () => {
       tempPath: join(home, 'source.csv'),
       mimeType: 'text/csv',
     });
-    const { sqlite } = openDatabase();
-    sqlite
-      .prepare(
-        "UPDATE source_artifacts SET status='ready',profile_json=?,row_count=2,field_count=3 WHERE id=?",
-      )
-      .run(
+    await queryRun(
+      "UPDATE morphism.source_artifacts SET status='ready',profile_json=?,row_count=2,field_count=3 WHERE id=?",
+      [
         JSON.stringify({
           rowCount: 2,
           fieldCount: 3,
@@ -826,8 +790,8 @@ describe('local API foundation', () => {
           fingerprint: 'sha256:profile',
         }),
         source.id,
-      );
-    sqlite.close();
+      ]
+    );
     const providerResponse = await app.inject({
       method: 'POST',
       url: '/api/v1/ai/providers',
@@ -1046,7 +1010,7 @@ describe('local API foundation', () => {
         })
       ).statusCode,
     ).toBe(201);
-    const source = createSourceArtifact({
+    const source = await createSourceArtifact({
       adapterId: adapter.id,
       filename: 'catalogue.json',
       format: 'json',
@@ -1056,12 +1020,9 @@ describe('local API foundation', () => {
       tempPath: join(home, 'catalogue.json'),
       mimeType: 'application/json',
     });
-    const { sqlite } = openDatabase();
-    sqlite
-      .prepare(
-        "UPDATE source_artifacts SET status='ready',row_count=1,field_count=1,profile_json=? WHERE id=?",
-      )
-      .run(
+    await queryRun(
+      "UPDATE morphism.source_artifacts SET status='ready',row_count=1,field_count=1,profile_json=? WHERE id=?",
+      [
         JSON.stringify({
           fingerprint: 'sha256:profile-v1',
           rowCount: 1,
@@ -1081,9 +1042,9 @@ describe('local API foundation', () => {
           previewRows: [{ index: 0, kinds: ['representative'], values: { item_code: 'SKU-1' } }],
         }),
         source.id,
-      );
-    sqlite.close();
-    attachSourceToDraft(adapter.id, source.id);
+      ]
+    );
+    await attachSourceToDraft(adapter.id, source.id);
     expect(
       (
         await app.inject({
@@ -1320,7 +1281,7 @@ describe('local API foundation', () => {
       expect.arrayContaining(['approval.requested', 'approval.approved', 'contract.published']),
     );
 
-    const v2Source = createSourceArtifact({
+    const v2Source = await createSourceArtifact({
       adapterId: adapter.id,
       filename: 'catalogue-v2.json',
       format: 'json',
@@ -1330,12 +1291,9 @@ describe('local API foundation', () => {
       tempPath: join(home, 'catalogue-v2.json'),
       mimeType: 'application/json',
     });
-    const v2Database = openDatabase();
-    v2Database.sqlite
-      .prepare(
-        "UPDATE source_artifacts SET status='ready',row_count=1,field_count=2,profile_json=? WHERE id=?",
-      )
-      .run(
+    await queryRun(
+      "UPDATE morphism.source_artifacts SET status='ready',row_count=1,field_count=2,profile_json=? WHERE id=?",
+      [
         JSON.stringify({
           fingerprint: 'sha256:profile-v2',
           rowCount: 1,
@@ -1367,8 +1325,8 @@ describe('local API foundation', () => {
           ],
         }),
         v2Source.id,
-      );
-    v2Database.sqlite.close();
+      ]
+    );
     const drift = await app.inject({
       method: 'POST',
       url: `/api/v1/contracts/${adapter.activeDraftVersionId}/drift`,
@@ -1410,7 +1368,6 @@ describe('local API foundation', () => {
     homes.push(home);
     process.env.MORPHISM_HOME = home;
     migrateDatabase();
-    const { sqlite } = openDatabase();
     const timestamp = '2026-07-10T00:00:00.000Z';
     const targetSchema = {
       type: 'object',
@@ -1470,34 +1427,30 @@ describe('local API foundation', () => {
         ],
       },
     };
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare(
-        "INSERT INTO projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES ('prj_personal','org_local','Personal','','','active','usr_local',?,?)",
-      )
-      .run(timestamp, timestamp);
-    sqlite
-      .prepare(
-        "INSERT INTO adapters(id,project_id,name,description,active_draft_version_id,created_at,updated_at) VALUES ('adp_personal','prj_personal','Catalogue','','ctv_personal',?,?)",
-      )
-      .run(timestamp, timestamp);
-    sqlite
-      .prepare(
-        "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,retention_mode,profile_json,status,created_by,created_at) VALUES ('src_personal','adp_personal','source.json','json','sha256:source',20,1,1,'temporary',?,'ready','usr_local',?)",
-      )
-      .run(JSON.stringify(profile), timestamp);
-    sqlite
-      .prepare(
-        "INSERT INTO target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES ('tgt_personal','org_local','Target',1,?,'sha256:target','usr_local',?)",
-      )
-      .run(JSON.stringify(targetSchema), timestamp);
-    sqlite
-      .prepare(
-        "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES ('ctv_personal','adp_personal','draft',?,'src_personal','tgt_personal','usr_local',?)",
-      )
-      .run(JSON.stringify(draft), timestamp);
-    sqlite.exec('COMMIT');
-    sqlite.close();
+    await queryRun(
+      "INSERT INTO morphism.projects(id,organisation_id,name,description,partner_name,status,created_by,created_at,updated_at) VALUES ('prj_personal','org_local','Personal','','','active','usr_local',?,?)",
+      [timestamp, timestamp]
+    );
+    await queryRun(
+      "INSERT INTO morphism.adapters(id,project_id,name,description,active_draft_version_id,created_at,updated_at) VALUES ('adp_personal','prj_personal','Catalogue','',NULL,?,?)",
+      [timestamp, timestamp]
+    );
+    await queryRun(
+      "INSERT INTO morphism.source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,row_count,field_count,retention_mode,profile_json,status,created_by,created_at) VALUES ('src_personal','adp_personal','source.json','json','sha256:source',20,1,1,'temporary',?,'ready','usr_local',?)",
+      [JSON.stringify(profile), timestamp]
+    );
+    await queryRun(
+      "INSERT INTO morphism.target_schemas(id,organisation_id,name,version,schema_json,checksum,created_by,created_at) VALUES ('tgt_personal','org_local','Target',1,?,'sha256:target','usr_local',?)",
+      [JSON.stringify(targetSchema), timestamp]
+    );
+    await queryRun(
+      "INSERT INTO morphism.contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES ('ctv_personal','adp_personal','draft',?,'src_personal','tgt_personal','usr_local',?)",
+      [JSON.stringify(draft), timestamp]
+    );
+    await queryRun(
+      "UPDATE morphism.adapters SET active_draft_version_id = 'ctv_personal' WHERE id = 'adp_personal'",
+      []
+    );
     const app = await buildApp();
     const exceptionRequest = await app.inject({
       method: 'POST',
