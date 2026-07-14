@@ -25,7 +25,7 @@ export function ExportRoute({ integrationId }: { integrationId: string }) {
     capabilities.error ?? (manifest.error && !manifestNotReady ? manifest.error : null);
 
   return (
-    <main className={styles.page}>
+    <section className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
           <p>Approved delivery</p>
@@ -81,6 +81,6 @@ export function ExportRoute({ integrationId }: { integrationId: string }) {
           onDownload={() => exportApi.download(integrationId)}
         />
       ) : null}
-    </main>
+    </section>
   );
 }

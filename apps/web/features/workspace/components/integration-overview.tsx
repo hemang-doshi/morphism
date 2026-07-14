@@ -123,7 +123,7 @@ export function IntegrationOverview({
             <p className={styles.eyebrow}>Recent work</p>
             <h2 id="activity-heading">Meaningful activity</h2>
           </div>
-          <Link href={`/activity?integration=${encodeURIComponent(integration.id)}`}>View activity</Link>
+          <Link href="/activity">View all activity</Link>
         </div>
         {activity.length > 0 ? (
           <ol>

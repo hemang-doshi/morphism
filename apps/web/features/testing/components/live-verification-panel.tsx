@@ -7,7 +7,13 @@ export type LiveVerificationCapability = {
   environments: Array<'staging' | 'production'>;
 };
 
-export function LiveVerificationPanel({ capability }: { capability: LiveVerificationCapability | null }) {
+export function LiveVerificationPanel({
+  capability,
+  onPrepare,
+}: {
+  capability: LiveVerificationCapability | null;
+  onPrepare?: (environment: 'staging' | 'production') => void;
+}) {
   if (!capability) {
     return (
       <section className={styles.liveUnavailable}>
@@ -20,7 +26,19 @@ export function LiveVerificationPanel({ capability }: { capability: LiveVerifica
     <section className={styles.liveAvailable}>
       <Cable aria-hidden="true" />
       <div><h2>Live verification</h2><p>{capability.connectionLabel} · {capability.environments.join(' and ')}</p></div>
-      <button type="button">Prepare live verification</button>
+      {onPrepare
+        ? capability.environments.map((environment) => (
+            <button
+              key={environment}
+              type="button"
+              onClick={() => onPrepare(environment)}
+            >
+              {capability.environments.length === 1
+                ? 'Prepare live verification'
+                : `Prepare ${environment} verification`}
+            </button>
+          ))
+        : null}
     </section>
   );
 }

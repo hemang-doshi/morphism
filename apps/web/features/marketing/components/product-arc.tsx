@@ -1,4 +1,4 @@
-import { ArrowRight, FileCode2, GitPullRequest, ScanSearch, ShieldCheck, WandSparkles } from 'lucide-react';
+import { ArrowRight, Download, FileCode2, ScanSearch, ShieldCheck, WandSparkles } from 'lucide-react';
 
 import styles from '../marketing.module.css';
 
@@ -7,7 +7,7 @@ const steps = [
   { label: 'Build', copy: 'Import contracts and let Morphism create the first draft.', icon: FileCode2 },
   { label: 'Review', copy: 'Resolve only consequential ambiguity and risk.', icon: ScanSearch },
   { label: 'Verify', copy: 'Run deterministic local tests before any live request.', icon: ShieldCheck },
-  { label: 'Create PR or download', copy: 'Approve a version and ship TypeScript you own.', icon: GitPullRequest },
+  { label: 'Approve & download', copy: 'Approve a version and download TypeScript you own.', icon: Download },
 ] as const;
 
 export function ProductArc() {

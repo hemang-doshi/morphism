@@ -35,6 +35,8 @@ html[data-morphism-foundation] {
   --info: oklch(0.6 0.14 230);
   --info-subtle: oklch(0.95 0.035 230);
   --info-foreground: oklch(0.39 0.1 230);
+  --code-surface: oklch(0.18 0.025 285);
+  --code-foreground: oklch(0.94 0.012 285);
 
   --chart-1: var(--compiler);
   --chart-2: var(--compiler-cyan);
@@ -61,15 +63,6 @@ html[data-morphism-foundation] {
   --density-panel: 1.25rem;
   --density-gap: 1rem;
 
-  /* Transitional aliases for legacy routes while their screens migrate. */
-  --ink: var(--foreground);
-  --paper: var(--background);
-  --surface: var(--card);
-  --line: var(--border);
-  --accent-dark: oklch(0.43 0.18 286);
-  --legacy-accent: var(--accent-dark);
-  --green: var(--success);
-  --navy: oklch(0.27 0.045 285);
 }
 
 html[data-morphism-foundation][data-density='compact'] {
@@ -77,14 +70,6 @@ html[data-morphism-foundation][data-density='compact'] {
   --density-control: 2rem;
   --density-panel: 1rem;
   --density-gap: 0.75rem;
-}
-
-html[data-morphism-foundation]:not([data-product-foundation]) {
-  --muted: var(--muted-foreground);
-}
-
-html[data-morphism-foundation][data-product-foundation] {
-  --muted: var(--surface-subtle);
 }
 
 html[data-morphism-foundation][data-theme='dark'],
@@ -124,6 +109,8 @@ html[data-morphism-foundation].dark {
   --info: oklch(0.73 0.12 225);
   --info-subtle: oklch(0.25 0.045 225);
   --info-foreground: oklch(0.82 0.09 225);
+  --code-surface: oklch(0.11 0.022 285);
+  --code-foreground: oklch(0.92 0.014 285);
 
   --sidebar: oklch(0.135 0.025 285);
   --sidebar-foreground: var(--foreground);
@@ -138,11 +125,4 @@ html[data-morphism-foundation].dark {
     0 12px 34px oklch(0.05 0.025 285 / 0.2);
   --shadow-elevated: 0 22px 65px oklch(0.04 0.02 285 / 0.5);
 
-  --accent-dark: oklch(0.77 0.13 286);
-  --legacy-accent: var(--accent-dark);
-  --navy: oklch(0.9 0.02 285);
-}
-
-html[data-morphism-foundation][data-theme='dark']:not([data-product-foundation]) {
-  --muted: var(--muted-foreground);
 }

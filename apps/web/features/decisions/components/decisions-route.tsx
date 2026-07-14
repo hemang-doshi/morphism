@@ -5,7 +5,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { workspaceQueryKeys } from '@/features/workspace/api/workspace';
+import {
+  invalidateWorkspaceQueries,
+  workspaceInvalidationKeys,
+} from '@/features/workspace/api/workspace';
 
 import { decisionQueryKeys, decisionsClient } from '../api/decisions';
 import type { DecisionMutationResult, DecisionSet } from '../model/types';
@@ -39,13 +42,10 @@ export function DecisionsRoute({ integrationId }: { integrationId: string }) {
   });
 
   const refreshRelated = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.detail(integrationId) }),
-      queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.activity(integrationId) }),
-      queryClient.invalidateQueries({ queryKey: ['integration', integrationId, 'canvas'] }),
-      queryClient.invalidateQueries({ queryKey: ['integration', integrationId, 'tests'] }),
-      queryClient.invalidateQueries({ queryKey: ['integration', integrationId, 'rules'] }),
-    ]);
+    await invalidateWorkspaceQueries(
+      queryClient,
+      workspaceInvalidationKeys.decisionMutation(integrationId),
+    );
   };
 
   if (query.isPending) {

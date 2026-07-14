@@ -4,8 +4,8 @@ import styles from './settings.module.css';
 
 const sections = [
   { id: 'providers', href: '/settings', label: 'Providers' },
-  { id: 'privacy', href: '/privacy', label: 'Privacy' },
-  { id: 'workspace', href: '/settings/team', label: 'Workspace & approvals' },
+  { id: 'privacy', href: '/settings/privacy', label: 'Privacy' },
+  { id: 'workspace', href: '/settings/workspace', label: 'Workspace & approvals' },
   { id: 'portability', href: '/settings/portability', label: 'Portability & support' },
 ] as const;
 

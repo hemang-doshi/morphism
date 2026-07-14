@@ -1,34 +1,35 @@
 .composer { display: grid; gap: 1.3rem; width: min(100%, 56rem); margin: 0 auto; }
 .composer > header { display: grid; justify-items: center; gap: .55rem; text-align: center; }
-.composer > header p { margin: 0; color: var(--compiler-violet, #6747e8); font: 650 .68rem/1 var(--font-mono, monospace); letter-spacing: .1em; text-transform: uppercase; }
+.composer > header p { margin: 0; color: var(--compiler); font: 650 .68rem/1 var(--font-mono, monospace); letter-spacing: .1em; text-transform: uppercase; }
 .composer > header h1 { margin: .25rem 0; font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.05em; }
-.composer > header span { color: var(--text-muted, #667085); }
-.editor { display: grid; gap: .55rem; padding: 1rem; border: 1px solid var(--border-subtle, #dde1e9); border-radius: .8rem; background: var(--surface-raised, #fff); }
-.editor > label { color: var(--text-secondary, #475467); font-size: .74rem; font-weight: 650; }
-.editor textarea { min-height: 8rem; padding: .85rem; resize: vertical; border: 1px solid var(--border-subtle, #dde1e9); border-radius: .55rem; color: var(--text-strong, #171820); background: var(--surface-canvas, #f8f9fc); font: inherit; line-height: 1.5; }
+.composer > header span { color: var(--muted-foreground); }
+.editor { display: grid; gap: .55rem; padding: 1rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--card); }
+.editor > label { color: var(--muted-foreground); font-size: .74rem; font-weight: 650; }
+.editor textarea { min-height: 8rem; padding: .85rem; resize: vertical; border: 1px solid var(--border); border-radius: .55rem; color: var(--foreground); background: var(--background); font: inherit; line-height: 1.5; }
 .editor > div { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.editor > div span { display: flex; align-items: center; gap: .35rem; color: var(--text-muted, #667085); font-size: .7rem; }
-.editor button, .actions button:last-child { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.45rem; padding: 0 .8rem; border: 0; border-radius: .5rem; color: #fff; background: var(--button-primary, #26252d); font-weight: 650; }
-.error { margin: 0; padding: .7rem; border-radius: .5rem; color: var(--danger, #b42318); background: color-mix(in srgb, var(--danger, #d92d20) 7%, transparent); }
+.editor > div span { display: flex; align-items: center; gap: .35rem; color: var(--muted-foreground); font-size: .7rem; }
+.editor button, .actions button:last-child { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.45rem; padding: 0 .8rem; border: 0; border-radius: .5rem; color: var(--primary-foreground); background: var(--primary); font-weight: 650; }
+.error { margin: 0; padding: .7rem; border-radius: .5rem; color: var(--destructive); background: color-mix(in srgb, var(--destructive) 7%, transparent); }
 .ruleList { display: grid; gap: .8rem; }
-.ruleCard { display: grid; gap: .8rem; padding: 1rem; border: 1px solid var(--border-subtle, #dde1e9); border-radius: .7rem; background: var(--surface-raised, #fff); }
-.ruleCard[data-status='needs_confirmation'] { border-color: color-mix(in srgb, var(--warning, #b54708) 40%, var(--border-subtle, #dde1e9)); }
+.ruleCard { display: grid; gap: .8rem; padding: 1rem; border: 1px solid var(--border); border-radius: .7rem; background: var(--card); }
+.ruleCard[data-status='needs_confirmation'] { border-color: color-mix(in srgb, var(--warning, #b54708) 40%, var(--border)); }
 .ruleCard header { display: grid; grid-template-columns: auto 1fr auto; gap: .7rem; align-items: start; }
-.ruleCard header > span { display: grid; width: 2rem; height: 2rem; place-items: center; border-radius: .5rem; color: var(--compiler-violet, #6747e8); background: color-mix(in srgb, var(--compiler-violet, #7758ef) 9%, transparent); }
+.ruleCard header > span { display: grid; width: 2rem; height: 2rem; place-items: center; border-radius: .5rem; color: var(--compiler); background: color-mix(in srgb, var(--compiler) 9%, transparent); }
 .ruleCard header p, .ruleCard header strong { display: block; margin: 0; }
-.ruleCard header p { color: var(--compiler-violet, #6747e8); font-size: .68rem; text-transform: uppercase; }
+.ruleCard header p { color: var(--compiler); font-size: .68rem; text-transform: uppercase; }
 .ruleCard header strong { margin-top: .25rem; font-size: .84rem; }
-.ruleCard header small { color: var(--text-muted, #667085); }
+.ruleCard header small { color: var(--muted-foreground); }
 .ruleCard dl { display: flex; flex-wrap: wrap; gap: .45rem; margin: 0; }
-.ruleCard dl div { display: grid; gap: .2rem; min-width: 8rem; padding: .55rem; border-radius: .4rem; background: var(--surface-muted, #f5f6f9); }
-.ruleCard dt { color: var(--text-muted, #667085); font-size: .63rem; text-transform: uppercase; }
+.ruleCard dl div { display: grid; gap: .2rem; min-width: 8rem; padding: .55rem; border-radius: .4rem; background: var(--surface-subtle); }
+.ruleCard dt { color: var(--muted-foreground); font-size: .63rem; text-transform: uppercase; }
 .ruleCard dd { margin: 0; font: .74rem var(--font-mono, monospace); }
-.ruleCard footer { display: flex; align-items: center; gap: .4rem; color: var(--text-muted, #667085); font-size: .68rem; }
+.ruleCard footer { display: flex; align-items: center; gap: .4rem; color: var(--muted-foreground); font-size: .68rem; }
 .confirmation { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: -.8rem; padding: .8rem 1rem; border-radius: 0 0 .7rem .7rem; color: var(--warning, #8a3d08); background: color-mix(in srgb, var(--warning, #b54708) 8%, transparent); }
 .confirmation p { margin: 0; font-size: .75rem; }
 .confirmation button { min-height: 2.3rem; border: 1px solid currentColor; border-radius: .45rem; color: inherit; background: transparent; font-weight: 650; }
-.empty { padding: 1.5rem; border: 1px dashed var(--border-strong, #bfc5d1); border-radius: .7rem; color: var(--text-muted, #667085); text-align: center; }
+.empty { padding: 1.5rem; border: 1px dashed var(--input); border-radius: .7rem; color: var(--muted-foreground); text-align: center; }
 .actions { display: flex; align-items: center; justify-content: space-between; }
-.actions button:first-child { min-height: 2.45rem; border: 0; color: var(--text-secondary, #475467); background: transparent; font-weight: 620; }
+.actions button:first-child { min-height: 2.45rem; border: 0; color: var(--muted-foreground); background: transparent; font-weight: 620; }
+.savedRuleNotice { max-width: 34rem; margin: 0; color: var(--muted-foreground); font-size: .75rem; line-height: 1.5; }
 .missing { display: grid; min-height: 70dvh; place-items: center; align-content: center; gap: 1rem; text-align: center; }
 @media (max-width: 40rem) { .editor > div, .confirmation, .actions { align-items: stretch; flex-direction: column; } .editor button, .actions button { justify-content: center; } .ruleCard header { grid-template-columns: auto 1fr; } .ruleCard header small { grid-column: 2; } }

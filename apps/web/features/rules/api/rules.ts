@@ -63,8 +63,9 @@ export const rulesApi = {
       { method: 'DELETE', parse: () => undefined },
     );
   },
-  list(integrationId: string): Promise<IntegrationRule[]> {
+  list(integrationId: string, signal?: AbortSignal): Promise<IntegrationRule[]> {
     return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/rules`, {
+      ...(signal ? { signal } : {}),
       parse: (value) => integrationRuleSchema.array().parse(value),
     });
   },

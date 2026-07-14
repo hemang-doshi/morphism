@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BuildProgress, type BuildTask } from './components/build-progress';
 import { startVisibleTaskPolling } from '../providers/hooks/use-ai-analysis-task';
@@ -23,6 +23,11 @@ function task(status: BuildTask['status'], stage = status): BuildTask {
 }
 
 describe('Build progress', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it.each([
     ['queued', 'Queued securely'],
     ['preparing_context', 'Preparing minimized context'],
@@ -46,7 +51,13 @@ describe('Build progress', () => {
     expect(screen.queryByRole('button', { name: 'Cancel build' })).not.toBeInTheDocument();
   });
 
-  it('stops polling for terminal tasks and while hidden or offline', async () => {
+  it('guards duplicate cancellation while the server acknowledgement is pending', () => {
+    render(<BuildProgress task={task('analyzing')} onCancel={vi.fn()} cancelPending />);
+
+    expect(screen.getByRole('button', { name: 'Cancelling build…' })).toBeDisabled();
+  });
+
+  it('stops polling after a terminal task', async () => {
     vi.useFakeTimers();
     const load = vi
       .fn()
@@ -62,6 +73,58 @@ describe('Build progress', () => {
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(load).toHaveBeenCalledTimes(2);
     stop();
+    vi.useRealTimers();
+  });
+
+  it('does not schedule a wake-up timer while hidden and resumes on visibility', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    const load = vi.fn().mockResolvedValue(task('analyzing'));
+    const stop = startVisibleTaskPolling({ load, onUpdate: vi.fn(), intervalMs: 100 });
+
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(load).not.toHaveBeenCalled();
+
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(load).toHaveBeenCalledOnce();
+
+    stop();
+    hidden.mockRestore();
+    online.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it('clears a pending wake-up timer while offline and resumes on the online event', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    const load = vi.fn().mockResolvedValue(task('analyzing'));
+    const stop = startVisibleTaskPolling({ load, onUpdate: vi.fn(), intervalMs: 100 });
+
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(load).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+
+    online.mockReturnValue(false);
+    window.dispatchEvent(new Event('offline'));
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(load).toHaveBeenCalledOnce();
+
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(load).toHaveBeenCalledTimes(2);
+
+    stop();
+    hidden.mockRestore();
+    online.mockRestore();
     vi.useRealTimers();
   });
 });

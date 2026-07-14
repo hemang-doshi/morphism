@@ -18,7 +18,7 @@ export function CreationShell({
       <header className={styles.topbar}>
         <a href="/integrations" aria-label="Back to integrations"><ArrowLeft aria-hidden="true" size={16} /> Integrations</a>
         <div className={styles.wordmark}><span>M</span> Morphism</div>
-        <span>Draft saved locally</span>
+        <span>Local workspace</span>
       </header>
       <nav className={styles.steps} aria-label="Integration creation progress">
         {stages.map((stage, index) => (

@@ -12,19 +12,22 @@ const filters: Array<{ id: IntegrationFilter; label: string }> = [
   { id: 'archived', label: 'Archived' },
 ];
 
-function filterHref(status: IntegrationFilter, query: string) {
+function filterHref(status: IntegrationFilter, query: string, collection: string) {
   const params = new URLSearchParams();
   if (status !== 'all') params.set('status', status);
   if (query) params.set('query', query);
+  if (collection) params.set('collection', collection);
   const suffix = params.toString();
   return `/integrations${suffix ? `?${suffix}` : ''}`;
 }
 
 export function IntegrationFilterBar({
   active,
+  collection,
   query,
 }: {
   active: IntegrationFilter;
+  collection?: string;
   query: string;
 }) {
   return (
@@ -33,7 +36,7 @@ export function IntegrationFilterBar({
         {filters.map((filter) => (
           <a
             key={filter.id}
-            href={filterHref(filter.id, query)}
+            href={filterHref(filter.id, query, collection ?? '')}
             aria-current={filter.id === active ? 'page' : undefined}
           >
             {filter.label}
@@ -42,6 +45,7 @@ export function IntegrationFilterBar({
       </nav>
       <form action="/integrations" method="get" role="search">
         {active !== 'all' ? <input type="hidden" name="status" value={active} /> : null}
+        {collection ? <input type="hidden" name="collection" value={collection} /> : null}
         <Search aria-hidden="true" size={15} />
         <input
           type="search"

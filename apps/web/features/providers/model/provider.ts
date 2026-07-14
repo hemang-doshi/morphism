@@ -14,6 +14,7 @@ export const providerOptions = [
 ] as const satisfies ReadonlyArray<{ id: ProviderKind; name: string; note: string; model: string }>;
 
 export type ProviderConfigurationPayload = {
+  id?: string;
   provider: ProviderKind;
   model: string;
   apiKey: string;

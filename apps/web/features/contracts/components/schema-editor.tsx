@@ -11,7 +11,18 @@ import {
 } from '../api/contracts';
 import styles from './contract-import.module.css';
 
-const sample = { product: { sku: 'SKU-001', title: 'Example product' }, active: true };
+const placeholders: Record<Exclude<SchemaMode, 'visual'>, string> = {
+  json_schema: JSON.stringify(
+    { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] },
+    null,
+    2,
+  ),
+  sample: JSON.stringify(
+    { product: { sku: 'SKU-001', title: 'Example product' }, active: true },
+    null,
+    2,
+  ),
+};
 
 export type SchemaEditorClient = Pick<typeof schemaApi, 'normalize' | 'save'>;
 
@@ -23,34 +34,43 @@ export function SchemaEditor({
 }: {
   integrationId: string;
   client?: SchemaEditorClient;
-  onSaved?: (result: SavedSchema) => void;
+  onSaved?: (result: SavedSchema | null) => void;
   initialMode?: SchemaMode;
 }) {
   const [mode, setMode] = useState<SchemaMode>(initialMode);
-  const [raw, setRaw] = useState(
-    JSON.stringify(
-      initialMode === 'json_schema'
-        ? { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] }
-        : sample,
-      null,
-      2,
-    ),
-  );
+  const [raw, setRaw] = useState('');
   const [fields, setFields] = useState<ContractField[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState<SavedSchema | null>(null);
 
+  function invalidateSaved() {
+    if (!saved) return;
+    setSaved(null);
+    onSaved?.(null);
+  }
+
   function currentValue(): unknown {
-    if (mode === 'visual') return fields;
+    if (mode === 'visual') {
+      if (fields.length === 0) throw new Error('Add at least one destination field.');
+      return fields;
+    }
+    if (!raw.trim()) throw new Error('Enter the destination contract you want Morphism to use.');
     return JSON.parse(raw) as unknown;
   }
 
   async function switchMode(next: SchemaMode) {
     if (next === mode) return;
+    invalidateSaved();
     setBusy(true);
     setError('');
     try {
+      if ((mode === 'visual' && fields.length === 0) || (mode !== 'visual' && !raw.trim())) {
+        setFields([]);
+        setRaw('');
+        setMode(next);
+        return;
+      }
       const normalized = await client.normalize(mode, currentValue());
       setFields(normalized.fields);
       setRaw(JSON.stringify(normalized.schema, null, 2));
@@ -81,12 +101,13 @@ export function SchemaEditor({
   }
 
   function updateField(index: number, patch: Partial<ContractField>) {
+    invalidateSaved();
     setFields((current) => current.map((field, position) => position === index ? { ...field, ...patch } : field));
   }
 
   return (
     <form className={styles.schemaEditor} onSubmit={(event) => { event.preventDefault(); void save(event.currentTarget); }}>
-      <label className={styles.field}>Contract name<input name="name" required defaultValue="Destination contract" /></label>
+      <label className={styles.field}>Contract name<input name="name" required placeholder="Marketplace Product" onChange={invalidateSaved} /></label>
       <div className={styles.tabs} role="tablist" aria-label="Destination contract editor">
         {([['json_schema', 'JSON Schema'], ['sample', 'Representative JSON'], ['visual', 'Visual builder']] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={mode === id} disabled={busy} onClick={() => void switchMode(id)}>{label}</button>
@@ -101,17 +122,17 @@ export function SchemaEditor({
                 {['string', 'integer', 'decimal', 'boolean', 'date', 'timestamp', 'enum'].map((type) => <option key={type}>{type}</option>)}
               </select>
               <label><input type="checkbox" checked={field.required} onChange={(event) => updateField(index, { required: event.target.checked })} /> Required</label>
-              <button type="button" aria-label={`Remove ${field.path || 'field'}`} onClick={() => setFields((current) => current.filter((_, position) => position !== index))}><Trash2 aria-hidden="true" size={14} /></button>
+              <button type="button" aria-label={`Remove ${field.path || 'field'}`} onClick={() => { invalidateSaved(); setFields((current) => current.filter((_, position) => position !== index)); }}><Trash2 aria-hidden="true" size={14} /></button>
             </div>
           ))}
-          <button className={styles.addField} type="button" onClick={() => setFields((current) => [...current, { path: '', type: 'string', required: false, nullable: true }])}><Plus aria-hidden="true" size={14} /> Add field</button>
+          <button className={styles.addField} type="button" onClick={() => { invalidateSaved(); setFields((current) => [...current, { path: '', type: 'string', required: false, nullable: true }]); }}><Plus aria-hidden="true" size={14} /> Add field</button>
         </div>
       ) : (
-        <label className={styles.codeField}>{mode === 'json_schema' ? 'JSON Schema' : 'Representative destination object'}<textarea value={raw} spellCheck={false} onChange={(event) => setRaw(event.target.value)} /></label>
+        <label className={styles.codeField}>{mode === 'json_schema' ? 'JSON Schema' : 'Representative destination object'}<textarea value={raw} placeholder={placeholders[mode]} spellCheck={false} onChange={(event) => { invalidateSaved(); setRaw(event.target.value); }} /></label>
       )}
       {error ? <p role="alert" className={styles.error}>{error}</p> : null}
       {saved ? <p className={styles.saved} role="status"><CheckCircle2 aria-hidden="true" size={15} /> Destination contract saved · {saved.fieldCount} fields</p> : null}
-      <button className={styles.saveButton} disabled={busy}>{busy ? 'Validating destination…' : 'Validate and save destination'}</button>
+      <button className={styles.saveButton} disabled={busy || (mode === 'visual' ? fields.length === 0 : !raw.trim())}>{busy ? 'Validating destination…' : 'Validate and save destination'}</button>
     </form>
   );
 }

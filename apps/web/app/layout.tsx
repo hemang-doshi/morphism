@@ -26,6 +26,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
       data-theme-preference="system"
       data-theme="light"
       data-density="comfortable"
+      data-scroll-behavior="smooth"
       suppressHydrationWarning
     >
       <head>

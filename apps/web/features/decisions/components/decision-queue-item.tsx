@@ -16,10 +16,12 @@ export function DecisionQueueItem({
   onSelect: () => void;
 }) {
   const StatusIcon = decision.status === 'resolved' ? Check : decision.status === 'skipped' ? Minus : Circle;
+  const severity = decision.severity === 'blocking' ? 'Blocking' : 'Warning';
+  const status = decision.status === 'open' ? 'Open' : decision.status === 'resolved' ? 'Resolved' : 'Skipped';
   return (
     <li>
       <button
-        aria-label={decision.title}
+        aria-label={`${decision.title}. ${severity}. ${status}. ${categoryLabel[decision.category]}.`}
         aria-pressed={active}
         className={styles.queueItem}
         data-active={active || undefined}
@@ -32,15 +34,11 @@ export function DecisionQueueItem({
             {decision.severity === 'blocking' ? (
               <AlertTriangle aria-hidden="true" />
             ) : null}
-            {decision.severity === 'blocking' ? 'Blocking' : 'Warning'}
+            {severity}
           </Badge>
           <span className={styles.queueStatus}>
             <StatusIcon aria-hidden="true" />
-            {decision.status === 'open'
-              ? 'Open'
-              : decision.status === 'resolved'
-                ? 'Resolved'
-                : 'Skipped'}
+            {status}
           </span>
         </span>
         <strong>{decision.title}</strong>

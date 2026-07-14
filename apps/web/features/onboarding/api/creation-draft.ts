@@ -43,8 +43,12 @@ export const creationDraftApi = {
       parse: (value) => integrationCreationDraftSchema.parse(value),
     });
   },
-  get(integrationId: string): Promise<IntegrationCreationDraft> {
+  get(
+    integrationId: string,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<IntegrationCreationDraft> {
     return apiRequest(`/integrations/${encodeURIComponent(integrationId)}/creation-draft`, {
+      ...(signal ? { signal } : {}),
       parse: (value) => integrationCreationDraftSchema.parse(value),
     });
   },

@@ -192,6 +192,10 @@ describe('CanvasAccessibleList', () => {
     render(<CanvasAccessibleList integrationId={integration.id} rows={model.rows} />);
 
     const table = screen.getByRole('table', { name: 'Source to destination relationships' });
+    const scroller = screen.getByRole('region', {
+      name: 'Scrollable source to destination relationships',
+    });
+    expect(scroller).toHaveAttribute('tabindex', '0');
     expect(within(table).getAllByRole('row')).toHaveLength(3);
     expect(within(table).getByText('NET_AMT, AMT')).toBeInTheDocument();
     expect(within(table).getByText('pricing.netAmount')).toBeInTheDocument();

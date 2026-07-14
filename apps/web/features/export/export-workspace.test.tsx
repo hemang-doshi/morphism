@@ -52,6 +52,10 @@ describe('Export workspace', () => {
     expect(screen.getByText('src/transform.ts')).toBeInTheDocument();
     expect(screen.getByText('sha256:transform-1234')).toBeInTheDocument();
     expect(screen.getAllByRole('row')).toHaveLength(4);
+    expect(screen.getByRole('region', { name: 'Package manifest files' })).toHaveAttribute(
+      'tabindex',
+      '0',
+    );
   });
 
   it('downloads the real ZIP blob and reports progress without exposing a filesystem path', async () => {

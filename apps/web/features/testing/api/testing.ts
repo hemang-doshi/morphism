@@ -1,19 +1,26 @@
 import { apiRequest } from '@/features/shared/api/client';
+import {
+  externalCallPreviewSchema,
+  integrationDetailSchema,
+  verificationRunSchema,
+} from '@morphism/domain';
 
 import type { SafeTestResult } from '../components/test-readiness-summary';
 
-type QualityResponse = {
-  tests: Array<{ id: string; name: string; status: 'passed' | 'failed' | 'needs_expected'; blocking: boolean; detail: string }>;
-  analysis: {
-    blocking: boolean;
-    issues: Array<{ ruleId: string; code: string; severity: 'error' | 'warning'; message: string; remediation: string }>;
-    reconciliation: Array<{ id: string; passed: boolean; severity: 'error' | 'info'; message: string }>;
-  };
+export type VerificationPresentation = {
+  contractChecksum: string;
+  completedAt: string | null;
+  status: 'queued' | 'running' | 'passed' | 'failed' | 'cancelled';
+  tests: SafeTestResult[];
 };
 
-function presentTests(response: QualityResponse): SafeTestResult[] {
-  return [
-    ...response.tests.map((test) => ({
+function presentVerification(value: unknown): VerificationPresentation {
+  const run = verificationRunSchema.parse(value);
+  return {
+    contractChecksum: run.contractChecksum,
+    completedAt: run.completedAt,
+    status: run.status,
+    tests: run.summary.checks.map((test) => ({
       id: test.id,
       name: test.name,
       group: 'Contract test bench',
@@ -21,29 +28,47 @@ function presentTests(response: QualityResponse): SafeTestResult[] {
       blocking: test.blocking,
       detail: test.detail,
     })),
-    ...response.analysis.issues.map((issue) => ({
-      id: `issue:${issue.ruleId}:${issue.code}`,
-      name: issue.code.replaceAll('_', ' '),
-      group: 'Validation and policy',
-      status: issue.severity === 'error' ? ('failed' as const) : ('warning' as const),
-      blocking: issue.severity === 'error',
-      detail: `${issue.message} ${issue.remediation}`.trim(),
-    })),
-    ...response.analysis.reconciliation.map((item) => ({
-      id: `reconciliation:${item.id}`,
-      name: item.id.replaceAll('_', ' '),
-      group: 'Reconciliation',
-      status: item.passed ? ('passed' as const) : item.severity === 'error' ? ('failed' as const) : ('warning' as const),
-      blocking: !item.passed && item.severity === 'error',
-      detail: item.message,
-    })),
-  ];
+  };
+}
+
+function presentCurrentVerification(value: unknown): VerificationPresentation | null {
+  const currentLocalRun = verificationRunSchema
+    .array()
+    .parse(value)
+    .find((run) => run.kind === 'local');
+  return currentLocalRun ? presentVerification(currentLocalRun) : null;
 }
 
 export const testingApi = {
-  runSafeTests: (integrationId: string, signal?: AbortSignal) =>
-    apiRequest(`/adapters/${encodeURIComponent(integrationId)}/quality`, {
+  currentSafeTests: (integrationId: string, signal?: AbortSignal) =>
+    apiRequest(`/integrations/${encodeURIComponent(integrationId)}/verification?current=true`, {
       ...(signal ? { signal } : {}),
-      parse: (value) => presentTests(value as QualityResponse),
+      parse: presentCurrentVerification,
+    }),
+  runSafeTests: (integrationId: string, signal?: AbortSignal) =>
+    apiRequest(`/integrations/${encodeURIComponent(integrationId)}/verification`, {
+      method: 'POST',
+      ...(signal ? { signal } : {}),
+      parse: presentVerification,
+    }),
+  integrationName: (integrationId: string, signal?: AbortSignal) =>
+    apiRequest(`/integrations/${encodeURIComponent(integrationId)}`, {
+      ...(signal ? { signal } : {}),
+      parse: (value) => integrationDetailSchema.parse(value).name,
+    }),
+  previewLiveVerification: (
+    integrationId: string,
+    environment: 'staging' | 'production',
+  ) =>
+    apiRequest(`/integrations/${encodeURIComponent(integrationId)}/live-verification/preview`, {
+      method: 'POST',
+      body: { environment },
+      parse: (value) => externalCallPreviewSchema.parse(value),
+    }),
+  confirmLiveVerification: (integrationId: string, confirmationToken: string) =>
+    apiRequest(`/integrations/${encodeURIComponent(integrationId)}/live-verification`, {
+      method: 'POST',
+      body: { confirmationToken },
+      parse: (value) => verificationRunSchema.parse(value),
     }),
 };

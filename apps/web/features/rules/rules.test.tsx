@@ -1,12 +1,17 @@
 import '@testing-library/jest-dom/vitest';
 
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ExternalCallPreview, IntegrationRule } from '@morphism/domain';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ContextRuleComposer, type RuleComposerClient } from './components/context-rule-composer';
+import {
+  ContextRuleComposer,
+  ContextRuleLoader,
+  type RuleComposerClient,
+  type RuleLoaderClient,
+} from './components/context-rule-composer';
 import { RulesWorkspace, type RulesWorkspaceClient } from './components/rules-workspace';
 import { containsSecretLikeValue } from './model/types';
 
@@ -45,6 +50,59 @@ function client(overrides: Partial<RuleComposerClient> = {}): RuleComposerClient
 }
 
 describe('Context and rules onboarding', () => {
+  it('synchronizes saved rules that finish loading after the composer mounts', () => {
+    const { rerender } = render(
+      <ContextRuleComposer
+        integrationId="integration_1"
+        client={client()}
+        initialRules={[]}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Skip for now' })).toBeInTheDocument();
+
+    rerender(
+      <ContextRuleComposer
+        integrationId="integration_1"
+        client={client()}
+        initialRules={[activeRule]}
+      />,
+    );
+
+    expect(screen.getByText(activeRule.text)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue with saved rule' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
+  });
+
+  it('loads recoverable saved rules before offering continuation and retries an honest failure', async () => {
+    const user = userEvent.setup();
+    const list = vi
+      .fn<RuleLoaderClient['list']>()
+      .mockRejectedValueOnce(new Error('Saved rules are temporarily unavailable.'))
+      .mockResolvedValueOnce([activeRule]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ContextRuleLoader
+          integrationId="integration_1"
+          client={{ list }}
+          composerClient={client()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading saved context and rules');
+    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Saved rules are temporarily unavailable.');
+    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByText(activeRule.text)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue with saved rule' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('is optional and skips directly to build', async () => {
     const user = userEvent.setup();
     const onContinue = vi.fn();
@@ -52,6 +110,22 @@ describe('Context and rules onboarding', () => {
 
     await user.click(screen.getByRole('button', { name: 'Skip for now' }));
     expect(onContinue).toHaveBeenCalledWith([]);
+  });
+
+  it('surfaces creation persistence failures and restores the continue controls', async () => {
+    const user = userEvent.setup();
+    const onContinue = vi.fn().mockRejectedValue(new Error('Creation draft could not be saved.'));
+    render(
+      <ContextRuleComposer
+        integrationId="integration_1"
+        client={client()}
+        onContinue={onContinue}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Skip for now' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Creation draft could not be saved.');
+    expect(screen.getByRole('button', { name: 'Skip for now' })).toBeEnabled();
   });
 
   it('persists a natural-language rule and shows only its closed structured interpretation', async () => {
@@ -76,6 +150,50 @@ describe('Context and rules onboarding', () => {
     expect(await screen.findByText('Validation rule')).toBeInTheDocument();
     expect(screen.getByText('sku')).toBeInTheDocument();
     expect(screen.queryByText(/provider response/i)).not.toBeInTheDocument();
+  });
+
+  it('replaces Skip with a truthful saved-rule continuation after persistence', async () => {
+    const user = userEvent.setup();
+    const onContinue = vi.fn();
+    render(
+      <ContextRuleComposer
+        integrationId="integration_1"
+        client={client()}
+        onContinue={onContinue}
+      />,
+    );
+
+    await user.type(screen.getByLabelText('Integration context or rule'), activeRule.text);
+    await user.click(screen.getByRole('button', { name: 'Add rule' }));
+    await user.click(screen.getByRole('button', { name: 'Send rule to provider' }));
+
+    expect(await screen.findByText(/saved to this Integration/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Continue with saved rule' }));
+    expect(onContinue).toHaveBeenCalledWith([activeRule]);
+  });
+
+  it('keeps persisted rules visible and restores the truthful continuation after save failure', async () => {
+    const user = userEvent.setup();
+    const onContinue = vi.fn().mockRejectedValue(new Error('Creation draft could not be saved.'));
+    render(
+      <ContextRuleComposer
+        integrationId="integration_1"
+        client={client()}
+        onContinue={onContinue}
+      />,
+    );
+
+    await user.type(screen.getByLabelText('Integration context or rule'), activeRule.text);
+    await user.click(screen.getByRole('button', { name: 'Add rule' }));
+    await user.click(screen.getByRole('button', { name: 'Send rule to provider' }));
+    await user.click(screen.getByRole('button', { name: 'Continue with saved rule' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Creation draft could not be saved.');
+    expect(screen.getByText(activeRule.text)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue with saved rule' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
   });
 
   it('requires confirmation for an ambiguous interpretation', async () => {
@@ -106,19 +224,60 @@ describe('Context and rules onboarding', () => {
 });
 
 describe('Context and Rules workspace', () => {
+  function expectDraftInvalidations(
+    invalidate: { mock: { calls: Array<Parameters<QueryClient['invalidateQueries']>> } },
+  ) {
+    const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys).toEqual(expect.arrayContaining([
+      ['integration', 'integration_1', 'detail'],
+      ['integration', 'integration_1', 'decisions'],
+      ['integration-tests', 'integration_1'],
+      ['integration-rules', 'integration_1'],
+      ['integration-versions', 'integration_1'],
+      ['integration', 'integration_1', 'export-manifest'],
+      ['integrations'],
+    ]));
+  }
+
   function renderWorkspace(client: RulesWorkspaceClient) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
+    return {
+      ...render(
       <QueryClientProvider client={queryClient}>
         <RulesWorkspace integrationId="integration_1" client={client} />
       </QueryClientProvider>,
-    );
+      ),
+      queryClient,
+    };
   }
+
+  it('invalidates every shared Integration view after creating a rule', async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderWorkspace({
+      list: vi.fn().mockResolvedValue([]),
+      preview: vi.fn().mockResolvedValue(preview),
+      create: vi.fn().mockResolvedValue(activeRule),
+      confirm: vi.fn(),
+      update: vi.fn(),
+      archive: vi.fn(),
+      remove: vi.fn(),
+    });
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await screen.findByText('No rules yet');
+    await user.type(screen.getByLabelText('Rule text'), activeRule.text);
+    await user.click(screen.getByRole('button', { name: 'Add rule' }));
+    await user.click(await screen.findByRole('button', { name: 'Send rule to provider' }));
+
+    await vi.waitFor(() => {
+      expectDraftInvalidations(invalidate);
+    });
+  });
 
   it('edits an active rule with explicit draft and test impact', async () => {
     const user = userEvent.setup();
     const update = vi.fn().mockResolvedValue({ ...activeRule, text: 'Require a nonblank SKU.', revision: 2 });
-    renderWorkspace({
+    const { queryClient } = renderWorkspace({
       list: vi.fn().mockResolvedValue([activeRule]),
       preview: vi.fn().mockResolvedValue(preview),
       create: vi.fn(),
@@ -127,6 +286,7 @@ describe('Context and Rules workspace', () => {
       archive: vi.fn(),
       remove: vi.fn(),
     });
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
 
     expect(await screen.findByText(activeRule.text)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: `Edit ${activeRule.text}` }));
@@ -143,6 +303,29 @@ describe('Context and Rules workspace', () => {
       expectedRevision: 1,
     }, 'confirm_rule_1');
     expect(await screen.findByText('Require a nonblank SKU.')).toBeInTheDocument();
+    expectDraftInvalidations(invalidate);
+  });
+
+  it('invalidates every shared Integration view after deleting an unconfirmed draft rule', async () => {
+    const user = userEvent.setup();
+    const draftRule = { ...activeRule, status: 'draft' as const };
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const { queryClient } = renderWorkspace({
+      list: vi.fn().mockResolvedValue([draftRule]),
+      preview: vi.fn().mockResolvedValue(preview),
+      create: vi.fn(),
+      confirm: vi.fn(),
+      update: vi.fn(),
+      archive: vi.fn(),
+      remove,
+    });
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await user.click(await screen.findByRole('button', { name: `Remove ${draftRule.text}` }));
+
+    expect(remove).toHaveBeenCalledWith('integration_1', draftRule.id);
+    await waitFor(() => expectDraftInvalidations(invalidate));
+    expect(screen.queryByText(draftRule.text)).not.toBeInTheDocument();
   });
 
   it('archives a rule without mutating published versions', async () => {

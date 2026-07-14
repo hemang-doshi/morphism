@@ -15,6 +15,12 @@ export type BuildTask = {
     clarifications: Array<Record<string, unknown>>;
     provenance: Record<string, unknown>;
     usage: { inputTokens: number; outputTokens: number };
+    application?: {
+      draftChecksum: string;
+      proposalCount: number;
+      clarificationCount: number;
+      verificationRunId: string;
+    };
   } | null;
   createdAt: string;
   updatedAt: string;
@@ -31,7 +37,15 @@ const presentation: Record<BuildTask['status'], { label: string; detail: string;
   cancelled: { label: 'Build cancelled', detail: 'No additional provider request will be started for this task.', icon: XCircle },
 };
 
-export function BuildProgress({ task, onCancel }: { task: BuildTask; onCancel?: () => void }) {
+export function BuildProgress({
+  task,
+  onCancel,
+  cancelPending = false,
+}: {
+  task: BuildTask;
+  onCancel?: () => void;
+  cancelPending?: boolean;
+}) {
   const state = presentation[task.status];
   const Icon = state.icon;
   const active = ['queued', 'preparing_context', 'analyzing', 'retrying'].includes(task.status);
@@ -44,7 +58,16 @@ export function BuildProgress({ task, onCancel }: { task: BuildTask; onCancel?: 
         <small>Attempt {Math.max(task.attemptCount, 1)} of 3</small>
       </div>
       {task.failure ? <p className={styles.failure} role="alert">{task.failure.message}</p> : null}
-      {active && onCancel ? <button className={styles.cancel} type="button" onClick={onCancel}>Cancel build</button> : null}
+      {active && onCancel ? (
+        <button
+          className={styles.cancel}
+          type="button"
+          disabled={cancelPending}
+          onClick={onCancel}
+        >
+          {cancelPending ? 'Cancelling build…' : 'Cancel build'}
+        </button>
+      ) : null}
     </section>
   );
 }

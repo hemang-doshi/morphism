@@ -2,13 +2,19 @@ import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/te
 import path from 'node:path';
 
 const repositoryRoot = path.resolve(__dirname, '../../..');
-const webOrigin = 'http://127.0.0.1:3000';
-const apiOrigin = 'http://127.0.0.1:4100';
+const webPort = Number(process.env.MORPHISM_E2E_WEB_PORT ?? 3300);
+const apiPort = Number(process.env.MORPHISM_E2E_API_PORT ?? 4400);
+const workerHealthPort = Number(process.env.MORPHISM_E2E_WORKER_HEALTH_PORT ?? 4500);
+const webOrigin = `http://127.0.0.1:${webPort}`;
+const apiOrigin = `http://127.0.0.1:${apiPort}`;
+const workerHealthOrigin = `http://127.0.0.1:${workerHealthPort}`;
 const e2eHome =
   process.env.MORPHISM_E2E_HOME ??
   path.join(repositoryRoot, '.morphism-e2e', `playwright-${process.pid}`);
 
 process.env.MORPHISM_E2E_HOME = e2eHome;
+process.env.MORPHISM_E2E_WEB_ORIGIN = webOrigin;
+process.env.MORPHISM_E2E_API_ORIGIN = apiOrigin;
 
 const noVisualOrMotion = /@visual|@motion/;
 
@@ -37,14 +43,20 @@ export default defineConfig({
   // The seeded runtime is process-isolated but not worker-isolated yet.
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
-  retries: process.env.CI ? 2 : 0,
+  // The real-API journey mutates one process-isolated workspace. Until retries receive an
+  // attempt-isolated runtime, rerunning against prior state would be misleading rather than safe.
+  retries: 0,
   workers: 1,
   reporter: process.env.CI
     ? [['github'], ['html', { open: 'never', outputFolder: path.join(repositoryRoot, 'playwright-report') }]]
     : [['line'], ['html', { open: 'never', outputFolder: path.join(repositoryRoot, 'playwright-report') }]],
   expect: {
     timeout: 10_000,
-    toHaveScreenshot: { animations: 'disabled', maxDiffPixelRatio: 0.01 },
+    toHaveScreenshot: {
+      animations: 'disabled',
+      maxDiffPixelRatio: 0.01,
+      stylePath: path.join(__dirname, 'screenshot.css'),
+    },
   },
   use: {
     baseURL: webOrigin,
@@ -178,18 +190,55 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: 'pnpm dev',
-    cwd: repositoryRoot,
-    url: webOrigin,
-    timeout: 180_000,
-    reuseExistingServer: false,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: {
-      MORPHISM_HOME: e2eHome,
-      MORPHISM_FORCE_SEED: '1',
-      NEXT_PUBLIC_MORPHISM_API_URL: apiOrigin,
+  webServer: [
+    {
+      command:
+        'pnpm migrate && pnpm seed && pnpm --filter @morphism/api exec tsx src/server.ts',
+      cwd: repositoryRoot,
+      url: `${apiOrigin}/health`,
+      timeout: 180_000,
+      reuseExistingServer: false,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        NODE_ENV: 'test',
+        MORPHISM_HOME: e2eHome,
+        MORPHISM_FORCE_SEED: '1',
+        MORPHISM_API_PORT: String(apiPort),
+        MORPHISM_TEST_PROVIDER_TRANSPORT: '1',
+        MORPHISM_UI_ORIGINS: webOrigin,
+      },
     },
-  },
+    {
+      command: 'pnpm exec tsx apps/web/e2e/worker-server.ts',
+      cwd: repositoryRoot,
+      url: `${workerHealthOrigin}/health`,
+      timeout: 180_000,
+      reuseExistingServer: false,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        NODE_ENV: 'test',
+        MORPHISM_HOME: e2eHome,
+        MORPHISM_E2E_WORKER_HEALTH_PORT: String(workerHealthPort),
+      },
+    },
+    {
+      command:
+        `pnpm --filter @morphism/web run clean && ` +
+        `pnpm --filter @morphism/web exec next build --webpack && ` +
+        `pnpm --filter @morphism/web exec next start --hostname 127.0.0.1 --port ${webPort}`,
+      cwd: repositoryRoot,
+      url: webOrigin,
+      timeout: 300_000,
+      reuseExistingServer: false,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        NEXT_PUBLIC_API_URL: `${apiOrigin}/api/v1`,
+        NEXT_PUBLIC_MORPHISM_API_URL: apiOrigin,
+        NEXT_PUBLIC_MORPHISM_TEST_CAPABILITY_FIXTURE: '1',
+      },
+    },
+  ],
 });

@@ -1,9 +1,11 @@
 import { expectNoSeriousAccessibilityViolations } from './helpers/accessibility';
+import { screenCatalog } from './helpers/screen-catalog';
+import { openScreen } from './helpers/screens';
 import { test } from './fixtures';
 
-for (const route of ['/', '/onboarding/provider']) {
-  test(`${route} has no serious automated accessibility violations @a11y`, async ({ page }, testInfo) => {
-    await page.goto(route);
-    await expectNoSeriousAccessibilityViolations(page, testInfo);
+for (const screen of screenCatalog) {
+  test(`${screen.label} has no serious automated accessibility violations @a11y`, async ({ seededPage }, testInfo) => {
+    await openScreen(seededPage, screen);
+    await expectNoSeriousAccessibilityViolations(seededPage, testInfo);
   });
 }

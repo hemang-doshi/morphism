@@ -209,7 +209,12 @@ export function ExportWorkspace({
               </div>
               <span>{manifest.files.length} normalized paths</span>
             </header>
-            <div className={styles.tableScroller}>
+            <div
+              aria-label="Package manifest files"
+              className={styles.tableScroller}
+              role="region"
+              tabIndex={0}
+            >
               <table>
                 <thead>
                   <tr>

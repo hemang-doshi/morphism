@@ -87,22 +87,22 @@ export function ExecutionDetailView({
 
   if (execution.isPending) {
     return (
-      <main className={styles.page} aria-busy="true">
+      <section className={styles.page} aria-busy="true">
         <span className="sr-only" role="status">Loading run evidence</span>
         <Skeleton className="h-8 w-80 max-w-full" />
         <Skeleton className="h-40 w-full" />
-      </main>
+      </section>
     );
   }
   if (execution.error || !execution.data) {
     return (
-      <main className={styles.page}>
+      <section className={styles.page}>
         <section className={styles.error} role="alert">
           <h1>Run evidence unavailable</h1>
           <p>{execution.error?.message ?? 'This run could not be found.'}</p>
           <Button variant="outline" onClick={() => void execution.refetch()}>Try again</Button>
         </section>
-      </main>
+      </section>
     );
   }
 
@@ -114,7 +114,7 @@ export function ExecutionDetailView({
   const mutationError = cancel.error ?? rerun.error ?? remove.error;
 
   return (
-    <main className={styles.page}>
+    <section className={styles.page}>
       <header className={styles.header}>
         <div>
           <p><Link href="/activity">Activity</Link> / Local run</p>
@@ -227,6 +227,6 @@ export function ExecutionDetailView({
           </AlertDialogContent>
         </AlertDialog>
       </section>
-    </main>
+    </section>
   );
 }

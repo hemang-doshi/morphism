@@ -260,7 +260,7 @@ html[data-density='compact'] .product-sidebar {
   padding-block: 0.75rem;
 }
 
-@media (max-width: 47.999rem) {
+@media (max-width: 64rem) {
   .product-shell,
   .product-shell[data-navigation-collapsed='true'] {
     display: block;
@@ -286,41 +286,6 @@ html[data-density='compact'] .product-sidebar {
 
   .product-main {
     min-height: calc(100dvh - 3.75rem);
-  }
-}
-
-@media (min-width: 48rem) and (max-width: 67.999rem) {
-  .product-shell {
-    --product-sidebar-width: 4.75rem;
-  }
-
-  .product-sidebar {
-    padding-inline: 0.625rem;
-  }
-
-  .product-sidebar__brand-row {
-    flex-direction: column;
-    gap: 0.5rem;
-    min-height: 5.75rem;
-    padding-inline: 0;
-  }
-
-  .product-sidebar .product-brand span,
-  .product-sidebar .product-navigation__link span,
-  .product-sidebar .local-trust__copy,
-  .product-sidebar .preference-controls__button span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-  }
-
-  .product-sidebar .product-navigation__link,
-  .product-sidebar .preference-controls__button,
-  .product-sidebar .local-trust {
-    justify-content: center;
   }
 }
 

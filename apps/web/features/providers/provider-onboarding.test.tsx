@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SecurityStatus } from './api/providers';
 import { ProviderOnboarding, type ProviderOnboardingClient } from './components/provider-onboarding';
@@ -33,6 +33,7 @@ const externalCallPreview = {
 function client(overrides: Partial<ProviderOnboardingClient> = {}): ProviderOnboardingClient {
   return {
     getSecurityStatus: vi.fn().mockResolvedValue({ mode: 'ephemeral', retentionAvailable: false }),
+    listProviders: vi.fn().mockResolvedValue([]),
     saveProvider: vi.fn().mockResolvedValue(configuredProvider),
     previewProviderTest: vi.fn().mockResolvedValue(externalCallPreview),
     verifyProvider: vi.fn().mockResolvedValue({ structuredAnalysisSupported: true }),
@@ -40,24 +41,34 @@ function client(overrides: Partial<ProviderOnboardingClient> = {}): ProviderOnbo
   };
 }
 
+beforeEach(() => {
+  window.history.replaceState({}, '', '/onboarding/provider');
+});
+
 describe('ProviderOnboarding', () => {
-  it('offers every supported provider neutrally and keeps the key write-only', async () => {
+  it('surfaces a failed security-status request and recovers before showing retention facts', async () => {
+    const user = userEvent.setup();
+    const getSecurityStatus = vi
+      .fn<() => Promise<SecurityStatus>>()
+      .mockRejectedValueOnce(new Error('Security status unavailable.'))
+      .mockResolvedValueOnce({ mode: 'ephemeral', retentionAvailable: false });
     render(
       <ProviderOnboarding
-        client={client({
-          getSecurityStatus: vi.fn(async (): Promise<SecurityStatus> => {
-            throw new Error('Security status unavailable in this render-only test.');
-          }),
-        })}
+        client={client({ getSecurityStatus })}
       />,
     );
 
     for (const name of ['OpenAI', 'Anthropic', 'Gemini', 'Mistral', 'OpenAI-compatible / self-hosted']) {
       expect(screen.getByRole('radio', { name })).toBeInTheDocument();
     }
+    expect(await screen.findByRole('alert')).toHaveTextContent('Security status unavailable.');
+    expect(screen.queryByText('Session-only key')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Retry security check' }));
+
     expect(screen.getByLabelText('API key')).toHaveAttribute('type', 'password');
     expect(screen.getByText(/key is write-only in the browser/i)).toBeInTheDocument();
-    expect(screen.getByText('Session-only key')).toBeInTheDocument();
+    expect(await screen.findByText('Session-only key')).toBeInTheDocument();
   });
 
   it('requires custom endpoint trust and confirms the real external request before verification', async () => {
@@ -97,6 +108,60 @@ describe('ProviderOnboarding', () => {
     expect(screen.getByRole('link', { name: /continue to your first integration/i })).toHaveAttribute(
       'href',
       '/integrations/new',
+    );
+    expect(screen.getByText(/no Integration data sent during verification/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no project data/i)).not.toBeInTheDocument();
+  });
+
+  it('returns an interrupted user to the validated local Integration path after re-verification', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(
+      {},
+      '',
+      '/onboarding/provider?next=%2Fintegrations%2Fnew%2Fbuild%3FintegrationId%3Dintegration_1',
+    );
+    render(<ProviderOnboarding client={client()} />);
+
+    await user.type(await screen.findByLabelText('API key'), 'session-only-key');
+    await user.click(screen.getByRole('button', { name: 'Connect provider' }));
+    await user.click(await screen.findByRole('button', { name: 'Verify provider' }));
+
+    expect(await screen.findByRole('link', { name: /continue to your first integration/i })).toHaveAttribute(
+      'href',
+      '/integrations/new/build?integrationId=integration_1',
+    );
+  });
+
+  it('reuses the interrupted provider configuration when a session-only key was lost', async () => {
+    const user = userEvent.setup();
+    const saveProvider = vi.fn().mockResolvedValue(configuredProvider);
+    render(
+      <ProviderOnboarding
+        client={client({
+          listProviders: vi.fn().mockResolvedValue([
+            {
+              ...configuredProvider,
+              id: 'aip_interrupted',
+              model: 'gpt-5.4-mini',
+              secretStatus: 'missing',
+            },
+          ]),
+          saveProvider,
+        })}
+      />,
+    );
+
+    expect(await screen.findByText(/session credential must be entered again/i)).toBeInTheDocument();
+    await user.type(screen.getByLabelText('API key'), 'replacement-session-key');
+    await user.click(screen.getByRole('button', { name: 'Connect provider' }));
+
+    expect(saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'aip_interrupted',
+        provider: 'openai',
+        model: 'gpt-5.4-mini',
+        apiKey: 'replacement-session-key',
+      }),
     );
   });
 });

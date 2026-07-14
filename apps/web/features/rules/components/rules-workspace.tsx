@@ -8,6 +8,11 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ExternalCallConfirmation } from '@/features/shared/components/external-call-confirmation';
+import {
+  invalidateWorkspaceQueries,
+  workspaceInvalidationKeys,
+  workspaceQueryKeys,
+} from '@/features/workspace/api/workspace';
 
 import { rulesApi } from '../api/rules';
 import { containsSecretLikeValue } from '../model/types';
@@ -31,7 +36,7 @@ export function RulesWorkspace({
   client?: RulesWorkspaceClient;
 }) {
   const queryClient = useQueryClient();
-  const queryKey = ['integration-rules', integrationId] as const;
+  const queryKey = workspaceQueryKeys.rules(integrationId);
   const rules = useQuery({
     queryKey,
     queryFn: () => client.list(integrationId),
@@ -52,12 +57,11 @@ export function RulesWorkspace({
   async function synchronize(next: IntegrationRule, message: string) {
     queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) => replaceRule(current, next));
     setNotice(message);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['integration-tests', integrationId] }),
-      queryClient.invalidateQueries({ queryKey: ['integration-readiness', integrationId] }),
-      queryClient.invalidateQueries({ queryKey: ['integration-versions', integrationId] }),
-      queryClient.invalidateQueries({ queryKey: ['integrations'] }),
-    ]);
+    await invalidateWorkspaceQueries(
+      queryClient,
+      workspaceInvalidationKeys.draftMutation(integrationId),
+    );
+    queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) => replaceRule(current, next));
   }
 
   const createRule = useMutation({
@@ -72,7 +76,13 @@ export function RulesWorkspace({
           ? 'Review the closed interpretation before this rule can affect the draft.'
           : 'Rule added. Safe tests are now stale and will rerun against the active draft.',
       );
-      await queryClient.invalidateQueries({ queryKey: ['integration-tests', integrationId] });
+      await invalidateWorkspaceQueries(
+        queryClient,
+        workspaceInvalidationKeys.draftMutation(integrationId),
+      );
+      queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) =>
+        current.some((rule) => rule.id === created.id) ? replaceRule(current, created) : [...current, created],
+      );
     },
   });
   const updateRule = useMutation({
@@ -109,11 +119,18 @@ export function RulesWorkspace({
   });
   const removeRule = useMutation({
     mutationFn: (rule: IntegrationRule) => client.remove(integrationId, rule.id).then(() => rule.id),
-    onSuccess: (id) => {
+    onSuccess: async (id) => {
       queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) =>
         current.filter((rule) => rule.id !== id),
       );
       setNotice('Unconfirmed draft rule removed.');
+      await invalidateWorkspaceQueries(
+        queryClient,
+        workspaceInvalidationKeys.draftMutation(integrationId),
+      );
+      queryClient.setQueryData<IntegrationRule[]>(queryKey, (current = []) =>
+        current.filter((rule) => rule.id !== id),
+      );
     },
   });
 
@@ -142,7 +159,7 @@ export function RulesWorkspace({
     removeRule.isPending;
 
   return (
-    <main className={styles.page}>
+    <section className={styles.page}>
       <header className={styles.header}>
         <div>
           <p>Business context with closed semantics</p>
@@ -293,6 +310,6 @@ export function RulesWorkspace({
           }}
         />
       ) : null}
-    </main>
+    </section>
   );
 }

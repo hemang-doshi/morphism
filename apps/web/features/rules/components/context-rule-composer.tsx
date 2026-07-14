@@ -1,10 +1,12 @@
 'use client';
 
 import type { ExternalCallPreview, IntegrationRule } from '@morphism/domain';
+import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Plus, ShieldAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { ExternalCallConfirmation } from '@/features/shared/components/external-call-confirmation';
+import { workspaceQueryKeys } from '@/features/workspace/api/workspace';
 
 import { rulesApi } from '../api/rules';
 import { containsSecretLikeValue } from '../model/types';
@@ -12,24 +14,32 @@ import { StructuredPolicyView } from './structured-policy-view';
 import styles from './rules.module.css';
 
 export type RuleComposerClient = Pick<typeof rulesApi, 'create' | 'confirm' | 'preview'>;
+export type RuleLoaderClient = Pick<typeof rulesApi, 'list'>;
+const noInitialRules: IntegrationRule[] = [];
 
 export function ContextRuleComposer({
   integrationId,
   client = rulesApi,
+  initialRules = noInitialRules,
   onContinue,
 }: {
   integrationId: string;
   client?: RuleComposerClient;
+  initialRules?: IntegrationRule[];
   onContinue?: (rules: IntegrationRule[]) => void | Promise<void>;
 }) {
   const [text, setText] = useState('');
-  const [rules, setRules] = useState<IntegrationRule[]>([]);
+  const [rules, setRules] = useState<IntegrationRule[]>(initialRules);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pendingCall, setPendingCall] = useState<{
     text: string;
     preview: ExternalCallPreview;
   } | null>(null);
+
+  useEffect(() => {
+    setRules(initialRules);
+  }, [initialRules]);
 
   async function addRule() {
     const normalized = text.trim();
@@ -80,6 +90,21 @@ export function ContextRuleComposer({
     }
   }
 
+  async function continueWith(nextRules: IntegrationRule[]) {
+    if (!onContinue) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onContinue(nextRules);
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : 'Creation progress could not be saved.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const needsConfirmation = rules.some((rule) => rule.status === 'needs_confirmation');
   return (
     <section className={styles.composer}>
@@ -97,8 +122,27 @@ export function ContextRuleComposer({
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
       {rules.length ? <div className={styles.ruleList}>{rules.map((rule) => <div key={rule.id}><StructuredPolicyView rule={rule} />{rule.status === 'needs_confirmation' ? <div className={styles.confirmation}><p>This interpretation needs one confirmation before it can affect the Integration.</p><button type="button" disabled={busy} onClick={() => void confirm(rule)}>Confirm interpretation</button></div> : null}</div>)}</div> : <div className={styles.empty}>No rules yet. Morphism will build from the contracts and ask only when consequential context is missing.</div>}
       <footer className={styles.actions}>
-        <button type="button" disabled={busy} onClick={() => void onContinue?.([])}>Skip for now</button>
-        {rules.length ? <button type="button" disabled={busy || needsConfirmation} onClick={() => void onContinue?.(rules)}>Continue to build <ArrowRight aria-hidden="true" size={15} /></button> : null}
+        {rules.length ? (
+          <>
+            <p className={styles.savedRuleNotice}>
+              {rules.length === 1 ? '1 rule is' : `${rules.length} rules are`} saved to this
+              Integration. Review {rules.length === 1 ? 'its' : 'their'} interpretation before
+              continuing.
+            </p>
+            <button
+              type="button"
+              disabled={busy || needsConfirmation}
+              onClick={() => void continueWith(rules)}
+            >
+              Continue with saved {rules.length === 1 ? 'rule' : 'rules'}
+              <ArrowRight aria-hidden="true" size={15} />
+            </button>
+          </>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => void continueWith([])}>
+            Skip for now
+          </button>
+        )}
       </footer>
       {pendingCall ? (
         <ExternalCallConfirmation
@@ -110,5 +154,50 @@ export function ContextRuleComposer({
         />
       ) : null}
     </section>
+  );
+}
+
+export function ContextRuleLoader({
+  integrationId,
+  client = rulesApi,
+  composerClient = rulesApi,
+  onContinue,
+}: {
+  integrationId: string;
+  client?: RuleLoaderClient;
+  composerClient?: RuleComposerClient;
+  onContinue?: (rules: IntegrationRule[]) => void | Promise<void>;
+}) {
+  const rules = useQuery({
+    queryKey: workspaceQueryKeys.rules(integrationId),
+    queryFn: ({ signal }) => client.list(integrationId, signal),
+    retry: false,
+  });
+
+  if (rules.isPending) {
+    return (
+      <section aria-busy="true" className={styles.missing}>
+        <p role="status">Loading saved context and rules…</p>
+      </section>
+    );
+  }
+
+  if (rules.isError) {
+    return (
+      <section className={styles.missing} role="alert">
+        <h1>Saved rules unavailable</h1>
+        <p>{rules.error.message || 'Saved context and rules could not be loaded.'}</p>
+        <button type="button" onClick={() => void rules.refetch()}>Try again</button>
+      </section>
+    );
+  }
+
+  return (
+    <ContextRuleComposer
+      integrationId={integrationId}
+      client={composerClient}
+      initialRules={rules.data}
+      {...(onContinue ? { onContinue } : {})}
+    />
   );
 }

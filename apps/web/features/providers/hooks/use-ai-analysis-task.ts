@@ -16,17 +16,24 @@ export function startVisibleTaskPolling<Task extends PollableTask>({
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const available = () =>
+    (typeof document === 'undefined' || !document.hidden) &&
+    (typeof navigator === 'undefined' || navigator.onLine);
+  const clearTimer = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = undefined;
+  };
   const schedule = (delay = intervalMs) => {
-    if (stopped) return;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => void poll(), delay);
+    clearTimer();
+    if (stopped || !available()) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void poll();
+    }, delay);
   };
   const poll = async () => {
-    if (stopped) return;
-    if ((typeof document !== 'undefined' && document.hidden) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-      schedule();
-      return;
-    }
+    if (stopped || !available()) return;
     try {
       const task = await load();
       if (stopped) return;
@@ -38,18 +45,29 @@ export function startVisibleTaskPolling<Task extends PollableTask>({
       schedule();
     }
   };
-  const resume = () => {
-    if (!document.hidden && navigator.onLine) schedule(0);
+  const handleAvailabilityChange = () => {
+    if (available()) schedule(0);
+    else clearTimer();
   };
 
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', resume);
-  if (typeof window !== 'undefined') window.addEventListener('online', resume);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleAvailabilityChange);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleAvailabilityChange);
+    window.addEventListener('offline', handleAvailabilityChange);
+  }
   schedule();
 
   return () => {
     stopped = true;
-    if (timer) clearTimeout(timer);
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', resume);
-    if (typeof window !== 'undefined') window.removeEventListener('online', resume);
+    clearTimer();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleAvailabilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleAvailabilityChange);
+      window.removeEventListener('offline', handleAvailabilityChange);
+    }
   };
 }

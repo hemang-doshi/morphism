@@ -1,4 +1,4 @@
-const API_HEALTH_URL = 'http://127.0.0.1:4100/health';
+const API_HEALTH_URL = `${process.env.MORPHISM_E2E_API_ORIGIN ?? 'http://127.0.0.1:4400'}/health`;
 
 export default async function waitForApi() {
   const deadline = Date.now() + 60_000;

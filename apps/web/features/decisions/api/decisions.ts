@@ -5,6 +5,7 @@ import {
 } from '@morphism/domain';
 
 import { apiRequest } from '@/features/shared/api/client';
+import { workspaceQueryKeys } from '@/features/workspace/api/workspace';
 
 import type {
   DecisionMutationResult,
@@ -13,7 +14,7 @@ import type {
 } from '../model/types';
 
 export const decisionQueryKeys = {
-  forIntegration: (integrationId: string) => ['integration', integrationId, 'decisions'] as const,
+  forIntegration: workspaceQueryKeys.decisions,
 };
 
 function parseDecisionSet(value: unknown): DecisionSet {
@@ -58,6 +59,7 @@ export const decisionsClient: DecisionsClient = {
           optionId: attempt.optionId,
           promoteToRule: attempt.promoteToRule,
           expectedDraftChecksum: attempt.expectedDraftChecksum,
+          ...('answer' in attempt ? { answer: attempt.answer } : {}),
         },
         parse: parseMutationResult,
       },

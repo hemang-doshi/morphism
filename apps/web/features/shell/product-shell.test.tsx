@@ -100,6 +100,21 @@ describe('ProductShell', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('keeps one Escape available to dismiss expanded mobile navigation', async () => {
+    const user = userEvent.setup();
+    render(<ProductShell><p>Activity content</p></ProductShell>, { wrapper: Wrapper });
+    const trigger = screen.getByRole('button', { name: 'Open navigation' });
+
+    await user.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'Morphism navigation' });
+    await user.hover(within(dialog).getByRole('button', { name: /Theme:/ }));
+
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Morphism navigation' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
   it('persists a collapsed desktop navigation without hiding link names', async () => {
     const user = userEvent.setup();
     render(<ProductShell><p>Activity content</p></ProductShell>, { wrapper: Wrapper });
@@ -108,11 +123,14 @@ describe('ProductShell', () => {
 
     expect(screen.getByTestId('desktop-navigation')).toHaveAttribute('data-collapsed', 'true');
     expect(window.localStorage.getItem('morphism-navigation-collapsed')).toBe('true');
-    expect(
-      within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('link', {
+    const integrationsLink = within(
+      screen.getByRole('navigation', { name: 'Primary' }),
+    ).getByRole('link', {
         name: 'Integrations',
-      }),
-    ).toBeInTheDocument();
+      });
+    expect(integrationsLink).toBeInTheDocument();
+    await user.hover(integrationsLink);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Integrations');
   });
 
   it('keeps navigation usable when browser storage is denied', async () => {

@@ -103,7 +103,7 @@ export function CanvasRoute({ integrationId }: { integrationId: string }) {
   }
 
   return (
-    <main className={styles.page}>
+    <section className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
           <p className={styles.eyebrow}>Optional inspection view</p>
@@ -147,6 +147,6 @@ export function CanvasRoute({ integrationId }: { integrationId: string }) {
         />
       </section>
       <CanvasAccessibleList integrationId={integrationId} rows={model.rows} />
-    </main>
+    </section>
   );
 }

@@ -26,7 +26,18 @@
 .approval li { color: var(--destructive); font-size: .72rem; }
 .approval li[data-ready='true'] { color: var(--success-foreground); }
 .approval button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.6rem; border: 0; border-radius: var(--radius); color: var(--primary-foreground); background: var(--primary); font-weight: 650; }
-.approval > p { margin: 0; color: var(--destructive); text-transform: none; letter-spacing: normal; }
+.approval button:disabled { cursor: not-allowed; opacity: .55; }
+.resolveAction { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.6rem; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border)); border-radius: var(--radius); color: var(--warning-foreground); background: var(--warning-subtle); font-weight: 650; text-decoration: none; }
+.resolveAction:hover { border-color: var(--warning); }
+.resolveAction svg { width: 1rem; height: 1rem; }
+.waiting, .feedback { margin: 0; color: var(--muted-foreground); font: inherit; letter-spacing: normal; text-transform: none; }
+.feedback[data-tone='error'] { color: var(--destructive); }
+.reviewActions { display: grid; gap: .65rem; }
+.reviewActions label { display: grid; gap: .35rem; color: var(--foreground); font-size: .72rem; font-weight: 650; }
+.reviewActions textarea { min-height: 5.5rem; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius); padding: .65rem; color: var(--foreground); background: var(--background); font: inherit; }
+.reviewActions textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.reviewActions > div { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.reviewActions .rejectButton { border: 1px solid var(--destructive); color: var(--destructive); background: transparent; }
 .diff { grid-column: 1 / -1; overflow: hidden; }
 .diff summary { min-height: 3rem; padding: .9rem 1rem; cursor: pointer; font-weight: 650; }
 .diff summary span { float: right; color: var(--muted-foreground); }
@@ -43,4 +54,4 @@
 .versionCard strong, .versionCard p { display: block; margin: 0; }
 .versionCard p, .versionCard time { color: var(--muted-foreground); font-size: .68rem; }
 .loading, .error { padding: 2rem; border: 1px solid var(--border); border-radius: var(--radius); text-align: center; }
-@media (max-width: 48rem) { .workspace { grid-template-columns: 1fr; } .impact dl { grid-template-columns: 1fr; } .diff { overflow-x: auto; } }
+@media (max-width: 48rem) { .workspace { grid-template-columns: 1fr; } .impact dl { grid-template-columns: 1fr; } .diff { overflow-x: auto; } .reviewActions > div { grid-template-columns: 1fr; } }

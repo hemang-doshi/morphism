@@ -133,7 +133,7 @@ function LoadingState() {
 
 export function ActivityView({ state }: { state: ActivityViewState }) {
   return (
-    <main className={styles.page}>
+    <section className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
           <p className={styles.eyebrow}>Local operational evidence</p>
@@ -187,6 +187,6 @@ export function ActivityView({ state }: { state: ActivityViewState }) {
           <ol>{state.items.map((item) => <ActivityItem key={item.id} item={item} />)}</ol>
         </section>
       ) : null}
-    </main>
+    </section>
   );
 }

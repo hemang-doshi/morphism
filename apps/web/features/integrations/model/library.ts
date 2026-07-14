@@ -10,6 +10,15 @@ const statusGroups: Record<Exclude<IntegrationFilter, 'all'>, ReadonlySet<Integr
   archived: new Set(['archived']),
 };
 
+export function integrationLibraryRedirect(status: {
+  providerConfigured: boolean;
+  integrationCount: number;
+}): '/onboarding/provider' | '/integrations/new' | null {
+  if (!status.providerConfigured) return '/onboarding/provider';
+  if (status.integrationCount === 0) return '/integrations/new';
+  return null;
+}
+
 export function filterIntegrations(
   integrations: IntegrationSummary[],
   filter: { status: IntegrationFilter; query: string },

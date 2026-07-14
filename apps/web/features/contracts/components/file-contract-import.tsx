@@ -1,11 +1,12 @@
 'use client';
 
 import { FileUp, LoaderCircle, LockKeyhole } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { contractApi, type SourceContractArtifact } from '../api/contracts';
 import { ContractQualitySummary } from './contract-quality-summary';
+import { useSourceProfilePolling } from './use-source-profile-polling';
 import styles from './contract-import.module.css';
 
 export type FileContractClient = Pick<typeof contractApi, 'upload' | 'get'>;
@@ -26,32 +27,22 @@ export function FileContractImport({
   const [retain, setRetain] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
+  const handleProfileUpdate = useCallback((next: SourceContractArtifact) => {
+    setArtifact(next);
+    if (next.status !== 'pending') setBusy(false);
+  }, []);
+  const handleProfileError = useCallback((message: string) => {
+    setBusy(false);
+    setError(message);
+  }, []);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  function schedulePoll(sourceId: string) {
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(async () => {
-      if (document.hidden || !navigator.onLine) {
-        schedulePoll(sourceId);
-        return;
-      }
-      try {
-        const next = await client.get(sourceId);
-        setArtifact(next);
-        if (next.status === 'pending') schedulePoll(sourceId);
-        else {
-          setBusy(false);
-          if (next.status === 'ready') onReady?.(next);
-          if (next.status === 'failed') setError(next.error?.message ?? 'Local profiling failed.');
-        }
-      } catch (reason) {
-        setBusy(false);
-        setError(reason instanceof Error ? reason.message : 'The profile status could not be loaded.');
-      }
-    }, 700);
-  }
+  useSourceProfilePolling({
+    artifact,
+    get: client.get,
+    onError: handleProfileError,
+    onUpdate: handleProfileUpdate,
+    ...(onReady ? { onReady } : {}),
+  });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,10 +62,10 @@ export function FileContractImport({
         ...(sheet ? { selectedSheet: sheet } : {}),
       });
       setArtifact(created);
-      if (created.status === 'pending') schedulePoll(created.id);
-      else {
+      if (created.status !== 'pending') {
         setBusy(false);
         if (created.status === 'ready') onReady?.(created);
+        else setError(created.error?.message ?? 'Local profiling failed.');
       }
     } catch (reason) {
       setBusy(false);

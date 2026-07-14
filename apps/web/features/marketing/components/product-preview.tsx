@@ -23,11 +23,11 @@ export function ProductPreview() {
           <div className={styles.previewWorkspace}>
             <div className={styles.previewQueue}>
               <span className={styles.queueResolved}><CircleCheck aria-hidden="true" size={14} /> 24 routine mappings</span>
-              <button type="button" className={styles.queueSelected}>
+              <div className={styles.queueSelected}>
                 <small>Missing requirement</small>
                 <strong>Timezone for placed_at</strong>
                 <span>Blocks version approval</span>
-              </button>
+              </div>
             </div>
             <div className={styles.previewInspector}>
               <span className={styles.inspectorKind}><GitBranch aria-hidden="true" size={14} /> Consequential assumption</span>
@@ -36,7 +36,7 @@ export function ProductPreview() {
               <div className={styles.recommendation}>
                 <small>Recommended</small><strong>Asia/Kolkata</strong><span>Based on the partner contract context.</span>
               </div>
-              <button type="button">Accept recommendation <ArrowUpRight aria-hidden="true" size={14} /></button>
+              <span className={styles.previewAction}>Accept recommendation <ArrowUpRight aria-hidden="true" size={14} /></span>
             </div>
           </div>
         </div>

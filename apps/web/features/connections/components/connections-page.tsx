@@ -74,7 +74,7 @@ function CapabilityList({
 
 export function ConnectionsPage() {
   return (
-    <main className={styles.page}>
+    <section className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
           <p>Local capability boundary</p>
@@ -185,6 +185,6 @@ export function ConnectionsPage() {
           ))}
         </div>
       </section>
-    </main>
+    </section>
   );
 }

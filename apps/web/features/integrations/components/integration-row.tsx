@@ -12,7 +12,13 @@ function dateLabel(value: string | null) {
   return new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(value));
 }
 
-export function IntegrationRow({ integration }: { integration: IntegrationSummary }) {
+export function IntegrationRow({
+  integration,
+  onArchive,
+}: {
+  integration: IntegrationSummary;
+  onArchive?: (integrationId: string, archived: boolean) => Promise<void>;
+}) {
   const state = statusPresentation[integration.status];
   return (
     <li className={styles.row}>
@@ -38,7 +44,11 @@ export function IntegrationRow({ integration }: { integration: IntegrationSummar
       </div>
       <div className={styles.actionCell}>
         <IntegrationNextAction integration={integration} />
-        <IntegrationOverflowMenu integrationId={integration.id} />
+        <IntegrationOverflowMenu
+          archived={integration.status === 'archived'}
+          integrationId={integration.id}
+          {...(onArchive ? { onArchive } : {})}
+        />
       </div>
     </li>
   );

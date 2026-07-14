@@ -48,7 +48,15 @@ export function CanvasAccessibleList({
         </div>
         <p>This table contains every relationship shown in the visual canvas.</p>
       </header>
-      <Table aria-label="Source to destination relationships">
+      <p className={styles.scrollHint}>Scroll horizontally to inspect every relationship column.</p>
+      <Table
+        aria-label="Source to destination relationships"
+        containerProps={{
+          'aria-label': 'Scrollable source to destination relationships',
+          role: 'region',
+          tabIndex: 0,
+        }}
+      >
         <TableCaption>Source to destination relationships</TableCaption>
         <TableHeader>
           <TableRow>

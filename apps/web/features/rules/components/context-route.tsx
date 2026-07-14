@@ -7,7 +7,7 @@ import { creationDraftApi } from '@/features/onboarding/api/creation-draft';
 import { CreationShell } from '@/features/onboarding/components/creation-shell';
 import { VerifiedProviderGate } from '@/features/onboarding/components/provider-gate';
 
-import { ContextRuleComposer } from './context-rule-composer';
+import { ContextRuleLoader } from './context-rule-composer';
 import styles from './rules.module.css';
 
 export function ContextRoute() {
@@ -26,7 +26,7 @@ export function ContextRoute() {
   return (
     <VerifiedProviderGate>
       <CreationShell active="Context">
-        <ContextRuleComposer integrationId={integrationId} onContinue={continueToBuild} />
+        <ContextRuleLoader integrationId={integrationId} onContinue={continueToBuild} />
       </CreationShell>
     </VerifiedProviderGate>
   );

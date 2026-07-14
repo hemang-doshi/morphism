@@ -1,7 +1,7 @@
-.disclosure { padding: .75rem; border: 1px solid var(--border-subtle, #dde1e9); border-radius: .6rem; color: var(--text-muted, #667085); background: var(--surface-muted, #f5f6f9); font-size: .72rem; }
+.disclosure { padding: .75rem; border: 1px solid var(--border); border-radius: .6rem; color: var(--muted-foreground); background: var(--surface-subtle); font-size: .72rem; }
 .disclosure summary { cursor: pointer; font-weight: 650; }
 .disclosure dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: .5rem; }
 .disclosure dl div { display: grid; gap: .2rem; }
 .disclosure dt { font-size: .62rem; text-transform: uppercase; }
-.disclosure dd { margin: 0; color: var(--text-secondary, #475467); }
+.disclosure dd { margin: 0; color: var(--muted-foreground); }
 .disclosure p { margin: .7rem 0 0; }

@@ -18,8 +18,38 @@ import {
 } from '../model/provider';
 import styles from './provider-onboarding.module.css';
 
+const defaultContinuation = '/integrations/new';
+
+export function safeProviderContinuation(value: string | null | undefined): string {
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return defaultContinuation;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return defaultContinuation;
+  }
+  const containsUnsafeCharacter = [...decoded].some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    return character === '\\' || codePoint < 32 || codePoint === 127;
+  });
+  if (
+    decoded.startsWith('//') ||
+    containsUnsafeCharacter ||
+    decoded.startsWith('/onboarding/provider')
+  )
+    return defaultContinuation;
+  try {
+    const parsed = new URL(value, 'http://morphism.local');
+    if (parsed.origin !== 'http://morphism.local') return defaultContinuation;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return defaultContinuation;
+  }
+}
+
 export type ProviderOnboardingClient = {
   getSecurityStatus: () => Promise<SecurityStatus>;
+  listProviders: () => Promise<ConfiguredProvider[]>;
   saveProvider: (payload: ProviderConfigurationPayload) => Promise<ConfiguredProvider>;
   previewProviderTest: (providerId: string) => Promise<ExternalCallPreview>;
   verifyProvider: (providerId: string, confirmationToken: string) => Promise<ProviderVerification>;
@@ -36,6 +66,7 @@ export function ProviderOnboarding({
     [provider],
   );
   const [model, setModel] = useState<string>(selectedOption.model);
+  const [endpoint, setEndpoint] = useState('');
   const [security, setSecurity] = useState<SecurityStatus>({
     mode: 'ephemeral',
     retentionAvailable: false,
@@ -46,25 +77,110 @@ export function ProviderOnboarding({
   const [callPreview, setCallPreview] = useState<ExternalCallPreview | null>(null);
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
+  const [securityError, setSecurityError] = useState('');
+  const [securityState, setSecurityState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [providerState, setProviderState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [providerError, setProviderError] = useState('');
+  const [recoverable, setRecoverable] = useState<ConfiguredProvider | null>(null);
+  const [continuation, setContinuation] = useState(defaultContinuation);
   const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    setContinuation(
+      safeProviderContinuation(new URLSearchParams(window.location.search).get('next')),
+    );
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void client
+      .listProviders()
+      .then((providers) => {
+        if (!active) return;
+        const existing = providers[0];
+        if (existing && providerOptions.some((option) => option.id === existing.provider)) {
+          setProvider(existing.provider);
+          setModel(existing.model);
+          setEndpoint(existing.endpoint ?? '');
+          setRecoverable(existing);
+        }
+        setProviderState('ready');
+      })
+      .catch((reason) => {
+        if (!active) return;
+        setProviderState('error');
+        setProviderError(
+          reason instanceof Error ? reason.message : 'Provider configuration is unavailable.',
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [client]);
 
   useEffect(() => {
     let active = true;
     void client
       .getSecurityStatus()
       .then((value) => {
-        if (active) setSecurity(value);
+        if (active) {
+          setSecurity(value);
+          setSecurityState('ready');
+        }
       })
-      .catch(() => undefined);
+      .catch((reason) => {
+        if (active) {
+          setSecurityState('error');
+          setSecurityError(
+            reason instanceof Error ? reason.message : 'Security status is unavailable.',
+          );
+        }
+      });
     return () => {
       active = false;
     };
   }, [client]);
 
+  async function retrySecurityStatus() {
+    setSecurityState('loading');
+    setSecurityError('');
+    try {
+      setSecurity(await client.getSecurityStatus());
+      setSecurityState('ready');
+    } catch (reason) {
+      setSecurityState('error');
+      setSecurityError(
+        reason instanceof Error ? reason.message : 'Security status is unavailable.',
+      );
+    }
+  }
+
+  async function retryProviderStatus() {
+    setProviderState('loading');
+    setProviderError('');
+    try {
+      const existing = (await client.listProviders())[0];
+      if (existing && providerOptions.some((option) => option.id === existing.provider)) {
+        setProvider(existing.provider);
+        setModel(existing.model);
+        setEndpoint(existing.endpoint ?? '');
+        setRecoverable(existing);
+      }
+      setProviderState('ready');
+    } catch (reason) {
+      setProviderState('error');
+      setProviderError(
+        reason instanceof Error ? reason.message : 'Provider configuration is unavailable.',
+      );
+    }
+  }
+
   function selectProvider(value: ProviderKind) {
     const option = providerOptions.find((item) => item.id === value) ?? providerOptions[0];
     setProvider(value);
     setModel(option.model);
+    setEndpoint('');
+    setRecoverable(null);
     setConfigured(null);
     setCallPreview(null);
     setVerified(false);
@@ -78,6 +194,7 @@ export function ProviderOnboarding({
     setError('');
     try {
       const payload: ProviderConfigurationPayload = {
+        ...(recoverable ? { id: recoverable.id } : {}),
         provider,
         model: String(data.get('model') ?? '').trim(),
         apiKey: String(data.get('apiKey') ?? ''),
@@ -155,13 +272,56 @@ export function ProviderOnboarding({
           ))}
         </fieldset>
 
-        {!verified ? (
+        {securityState === 'loading' ? (
+          <section aria-busy="true" className={styles.securityState}>
+            <p role="status">Checking local key storage…</p>
+          </section>
+        ) : null}
+
+        {providerState === 'loading' ? (
+          <section aria-busy="true" className={styles.securityState}>
+            <p role="status">Checking saved provider configuration…</p>
+          </section>
+        ) : null}
+
+        {securityState === 'error' ? (
+          <section className={styles.securityError} role="alert">
+            <div>
+              <strong>Key storage status unavailable</strong>
+              <p>{securityError}</p>
+            </div>
+            <button type="button" onClick={() => void retrySecurityStatus()}>
+              Retry security check
+            </button>
+          </section>
+        ) : null}
+
+        {providerState === 'error' ? (
+          <section className={styles.securityError} role="alert">
+            <div>
+              <strong>Provider configuration unavailable</strong>
+              <p>{providerError}</p>
+            </div>
+            <button type="button" onClick={() => void retryProviderStatus()}>
+              Retry provider check
+            </button>
+          </section>
+        ) : null}
+
+        {securityState === 'ready' && providerState === 'ready' && !verified ? (
           <div className={styles.configurationGrid}>
             <form ref={formRef} className={styles.form} onSubmit={(event) => void connect(event)}>
               <div className={styles.formHeading}>
                 <div><KeyRound aria-hidden="true" size={17} /><strong>{selectedOption.name}</strong></div>
                 <span>{security.retentionAvailable ? 'Encrypted storage available' : 'Session-only key'}</span>
               </div>
+              {recoverable ? (
+                <p className={styles.recoveryNote} role="status">
+                  {recoverable.secretStatus === 'missing'
+                    ? 'This session credential must be entered again after the local API restart.'
+                    : 'Re-enter the credential to verify this saved provider configuration.'}
+                </p>
+              ) : null}
               <label>
                 API key
                 <input name="apiKey" type="password" required autoComplete="new-password" placeholder="Write-only credential" />
@@ -170,7 +330,14 @@ export function ProviderOnboarding({
                 <>
                   <label>
                     Endpoint URL
-                    <input name="endpoint" type="url" required placeholder="https://models.example.com/v1" />
+                    <input
+                      name="endpoint"
+                      type="url"
+                      required
+                      placeholder="https://models.example.com/v1"
+                      value={endpoint}
+                      onChange={(event) => setEndpoint(event.target.value)}
+                    />
                   </label>
                   <label className={styles.checkRow}>
                     <input name="customEndpointAcknowledged" type="checkbox" required />
@@ -226,7 +393,7 @@ export function ProviderOnboarding({
               </aside>
             )}
           </div>
-        ) : (
+        ) : securityState === 'ready' && providerState === 'ready' ? (
           <section className={styles.success} role="status">
             <span><Check aria-hidden="true" /></span>
             <p>Setup complete</p>
@@ -234,11 +401,11 @@ export function ProviderOnboarding({
             <ul>
               <li><Check aria-hidden="true" size={15} /> Structured integration analysis supported</li>
               <li><Check aria-hidden="true" size={15} /> Credentials stored using the current security mode</li>
-              <li><Check aria-hidden="true" size={15} /> No project data sent during verification</li>
+              <li><Check aria-hidden="true" size={15} /> No Integration data sent during verification</li>
             </ul>
-            <a href="/integrations/new">Continue to your first integration <ChevronRight aria-hidden="true" size={16} /></a>
+            <a href={continuation}>Continue to your first integration <ChevronRight aria-hidden="true" size={16} /></a>
           </section>
-        )}
+        ) : null}
       </section>
     </main>
   );

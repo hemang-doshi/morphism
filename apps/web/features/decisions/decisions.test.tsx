@@ -114,6 +114,51 @@ const timezoneDecision: IntegrationDecision = {
 
 const decisions = [amountDecision, timezoneDecision];
 
+const requiredTargetDecision: IntegrationDecision = {
+  id: 'target:sku',
+  integrationId: 'integration_1',
+  title: 'Map required field sku',
+  question: 'What source or rule should produce sku?',
+  category: 'required_field',
+  severity: 'blocking',
+  status: 'open',
+  recommendation: null,
+  options: [
+    {
+      id: 'map_source',
+      label: 'Map a source field',
+      description: 'Create a validated mapping in the active draft.',
+      recommended: false,
+    },
+    {
+      id: 'defer',
+      label: 'Keep unresolved',
+      description: 'Leave this required destination field unresolved.',
+      recommended: false,
+    },
+  ],
+  sourceRefs: [
+    { path: 'item_code', label: 'item_code' },
+    { path: 'name', label: 'name' },
+  ],
+  destinationRefs: [{ path: 'sku', label: 'sku' }],
+  evidence: [
+    {
+      label: 'Destination requirement',
+      value: 'The destination contract marks this field as required.',
+    },
+  ],
+  consequences: [
+    {
+      optionId: 'map_source',
+      description: 'The active draft receives an audited, schema-validated mapping.',
+    },
+    { optionId: 'defer', description: 'Version approval remains blocked.' },
+  ],
+  affectedArtifacts: [{ kind: 'mapping', id: 'sku' }],
+  canPromoteToRule: false,
+};
+
 describe('decision presentation', () => {
   it.each<[DecisionFilter, string[]]>([
     ['all', [amountDecision.id, timezoneDecision.id]],
@@ -133,6 +178,69 @@ describe('decision presentation', () => {
 });
 
 describe('DecisionWorkspace', () => {
+  it('collects a closed source mapping for a required destination field', async () => {
+    const user = userEvent.setup();
+    const onResolve = vi.fn().mockResolvedValue({
+      applied: true,
+      decision: null,
+      draftChecksum: 'sha256:draft-2',
+    });
+    render(
+      <DecisionWorkspace
+        decisions={[requiredTargetDecision]}
+        draftChecksum="sha256:draft-1"
+        onOpenCanvas={vi.fn()}
+        onRefresh={vi.fn()}
+        onResolve={onResolve}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Map a source field' })).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Source field'), 'name');
+    await user.selectOptions(screen.getByLabelText('Transformation'), 'uppercase');
+    await user.click(screen.getByRole('button', { name: 'Map a source field' }));
+
+    expect(onResolve).toHaveBeenCalledWith({
+      decisionId: requiredTargetDecision.id,
+      optionId: 'map_source',
+      promoteToRule: false,
+      expectedDraftChecksum: 'sha256:draft-1',
+      answer: { kind: 'field_mapping', source: 'name', operation: 'uppercase' },
+    });
+  });
+
+  it('offers correction instead of blind approval for an invalid mapping', () => {
+    const invalid: IntegrationDecision = {
+      ...requiredTargetDecision,
+      id: 'mapping:map_title',
+      title: 'Resolve title',
+      question: 'How should Morphism produce title?',
+      category: 'validation_conflict',
+      options: [
+        {
+          id: 'correct',
+          label: 'Save corrected mapping',
+          description: 'Replace the invalid proposal with a validated source mapping.',
+          recommended: false,
+        },
+        ...requiredTargetDecision.options.filter((option) => option.id === 'defer'),
+      ],
+    };
+    render(
+      <DecisionWorkspace
+        decisions={[invalid]}
+        draftChecksum="sha256:draft-1"
+        onOpenCanvas={vi.fn()}
+        onRefresh={vi.fn()}
+        onResolve={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Accept recommendation' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save corrected mapping' })).toBeDisabled();
+    expect(screen.getByText(/validated against the active source and destination contracts/i)).toBeInTheDocument();
+  });
+
   it('opens a decision addressed by a Canvas or Activity deep link', () => {
     render(
       <DecisionWorkspace
@@ -160,12 +268,94 @@ describe('DecisionWorkspace', () => {
     );
 
     expect(screen.getByRole('heading', { name: 'Does AMT include tax?' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Decisions' })).toBeInTheDocument();
     expect(screen.getByText('Decision 1 of 2')).toBeInTheDocument();
     expect(screen.getByText('Morphism recommends')).toBeInTheDocument();
     expect(screen.getByText('Price calculations remain pre-tax.')).toBeInTheDocument();
     expect(screen.getAllByText('pricing.netAmount')).not.toHaveLength(0);
     expect(screen.getByRole('button', { name: 'Accept recommendation' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: /skip/i })).not.toBeInTheDocument();
+  });
+
+  it('exposes the responsive queue as a controlled disclosure and closes it after selection', async () => {
+    const user = userEvent.setup();
+    render(
+      <DecisionWorkspace
+        decisions={decisions}
+        draftChecksum="sha256:draft-1"
+        onOpenCanvas={vi.fn()}
+        onRefresh={vi.fn()}
+        onResolve={vi.fn()}
+      />,
+    );
+
+    const queueToggle = screen.getByRole('button', { name: 'Show decision queue (2)' });
+    expect(queueToggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(queueToggle);
+    expect(screen.getByRole('button', { name: 'Hide decision queue' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await user.click(screen.getByRole('button', { name: /Choose a timezone fallback/i }));
+    expect(screen.getByRole('heading', { name: timezoneDecision.question })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show decision queue (2)' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    await user.click(screen.getByRole('button', { name: 'Previous decision' }));
+    expect(screen.getByRole('heading', { name: amountDecision.question })).toHaveFocus();
+  });
+
+  it('collects a typed clarification answer before resolving missing context', async () => {
+    const user = userEvent.setup();
+    const clarification: IntegrationDecision = {
+      ...amountDecision,
+      id: 'clarification:sku-source',
+      title: 'Missing business context',
+      question: 'Which source is the canonical SKU?',
+      recommendation: null,
+      options: [
+        {
+          id: 'answer',
+          label: 'Provide context',
+          description: 'Answer this clarification in the active draft.',
+          recommended: false,
+        },
+        {
+          id: 'defer',
+          label: 'Keep unresolved',
+          description: 'Leave this clarification open.',
+          recommended: false,
+        },
+      ],
+      answerSchema: { type: 'string', enum: ['supplier_sku', 'legacy_id'] },
+      canPromoteToRule: false,
+    };
+    const onResolve = vi.fn().mockResolvedValue({
+      applied: true,
+      decision: null,
+      draftChecksum: 'sha256:draft-2',
+    });
+    render(
+      <DecisionWorkspace
+        decisions={[clarification]}
+        draftChecksum="sha256:draft-1"
+        onOpenCanvas={vi.fn()}
+        onRefresh={vi.fn()}
+        onResolve={onResolve}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Provide context' })).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Clarification answer'), '"supplier_sku"');
+    await user.click(screen.getByRole('button', { name: 'Provide context' }));
+    expect(onResolve).toHaveBeenCalledWith({
+      decisionId: clarification.id,
+      optionId: 'answer',
+      promoteToRule: false,
+      expectedDraftChecksum: 'sha256:draft-1',
+      answer: 'supplier_sku',
+    });
   });
 
   it('keeps the focused inspector inside the active queue filter', async () => {
@@ -183,6 +373,35 @@ describe('DecisionWorkspace', () => {
 
     await user.click(screen.getByRole('button', { name: 'Risk' }));
     expect(screen.getByRole('heading', { name: risk.question })).toBeInTheDocument();
+  });
+
+  it('keeps responsive previous and next navigation inside the filtered queue', async () => {
+    const user = userEvent.setup();
+    const secondBusinessDecision = {
+      ...timezoneDecision,
+      id: 'mapping:business-timezone',
+      category: 'business_ambiguity' as const,
+      title: 'Confirm the partner timezone',
+      question: 'Does this partner always use Asia/Kolkata?',
+    };
+    render(
+      <DecisionWorkspace
+        decisions={[amountDecision, timezoneDecision, secondBusinessDecision]}
+        draftChecksum="sha256:draft-1"
+        onOpenCanvas={vi.fn()}
+        onRefresh={vi.fn()}
+        onResolve={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Business ambiguity' }));
+    await user.click(screen.getByRole('button', { name: 'Next decision' }));
+    expect(
+      screen.getByRole('heading', { name: secondBusinessDecision.question }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Next decision' }));
+    expect(screen.getByRole('heading', { name: amountDecision.question })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: timezoneDecision.question })).not.toBeInTheDocument();
   });
 
   it('supports scoped J/K/A/E/C shortcuts while ignoring form input', async () => {
@@ -220,12 +439,46 @@ describe('DecisionWorkspace', () => {
     await user.tab();
     await user.keyboard('a');
     await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: timezoneDecision.question })).toHaveFocus(),
+    );
     expect(onResolve).toHaveBeenCalledWith({
       decisionId: amountDecision.id,
       optionId: 'net',
       promoteToRule: false,
       expectedDraftChecksum: 'sha256:draft-1',
     });
+  });
+
+  it('suspends workspace shortcuts while the evidence dialog is open', async () => {
+    const user = userEvent.setup();
+    const onResolve = vi.fn().mockResolvedValue({
+      applied: true,
+      decision: { ...timezoneDecision, status: 'resolved' },
+      draftChecksum: 'sha256:draft-2',
+    });
+    const onOpenCanvas = vi.fn();
+    render(
+      <DecisionWorkspace
+        decisions={decisions}
+        draftChecksum="sha256:draft-1"
+        onOpenCanvas={onOpenCanvas}
+        onRefresh={vi.fn()}
+        onResolve={onResolve}
+      />,
+    );
+
+    await user.keyboard('e');
+    expect(screen.getByRole('dialog', { name: 'Evidence for Does AMT include tax?' })).toBeVisible();
+
+    await user.keyboard('jca');
+
+    expect(screen.getByRole('dialog', { name: 'Evidence for Does AMT include tax?' })).toBeVisible();
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(onOpenCanvas).not.toHaveBeenCalled();
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('heading', { name: amountDecision.question })).toBeInTheDocument();
   });
 
   it('uses the server-listed defer option without claiming the decision was skipped', async () => {
@@ -245,7 +498,7 @@ describe('DecisionWorkspace', () => {
       />,
     );
 
-    await user.click(screen.getByRole('button', { name: timezoneDecision.title }));
+    await user.click(screen.getByRole('button', { name: /Choose a timezone fallback/i }));
     expect(screen.queryByRole('button', { name: /skip/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Keep unresolved' }));
     expect(onResolve).toHaveBeenCalledWith({
@@ -255,7 +508,7 @@ describe('DecisionWorkspace', () => {
       expectedDraftChecksum: 'sha256:draft-1',
     });
     expect(await screen.findByText('Decision left open.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: timezoneDecision.title })).toHaveTextContent('Open');
+    expect(screen.getByRole('button', { name: /Choose a timezone fallback/i })).toHaveTextContent('Open');
   });
 
   it('shows redacted evidence and never exposes the raw provider-like value', async () => {
@@ -297,7 +550,7 @@ describe('DecisionWorkspace', () => {
 
     expect(await screen.findByText('This decision was not saved.')).toBeInTheDocument();
     expect(screen.getByText(/your attempted answer, Use NET_AMT, is preserved/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: amountDecision.title })).toHaveTextContent('Open');
+    expect(screen.getByRole('button', { name: /Choose the pre-tax amount/i })).toHaveTextContent('Open');
     await user.click(screen.getByRole('button', { name: 'Reload current draft' }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
@@ -323,7 +576,7 @@ describe('DecisionWorkspace', () => {
     expect(await screen.findByText('Decision resolved.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /undo/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Full review' }));
-    expect(screen.getByRole('button', { name: amountDecision.title })).toHaveTextContent('Resolved');
+    expect(screen.getByRole('button', { name: /Choose the pre-tax amount/i })).toHaveTextContent('Resolved');
   });
 
   it('does not allow a mutation without a server-provided draft checksum', () => {

@@ -17,6 +17,8 @@ import {
   type EdgeTypes,
 } from '@xyflow/react';
 
+import { usePreferences } from '@/features/preferences/preferences-provider';
+
 import type { CanvasEdgeData, CanvasModel, CanvasNodeData } from '../model/build-canvas-model';
 import { CompilerNode } from './compiler-node';
 import { DestinationContractNode } from './destination-contract-node';
@@ -46,6 +48,7 @@ function CanvasSurface({
   onSelectDecision: (decisionId: string) => void;
 }) {
   const instance = useReactFlow<Node<CanvasNodeData>, Edge<CanvasEdgeData>>();
+  const { theme } = usePreferences();
   const firstFitRequest = useRef(fitRequest);
   const firstResetRequest = useRef(resetRequest);
   const nodes = useMemo(
@@ -78,7 +81,7 @@ function CanvasSurface({
         'controls.ariaLabel': 'Canvas view controls',
         'controls.fitView.ariaLabel': 'Fit Integration to view',
       }}
-      colorMode="system"
+      colorMode={theme}
       deleteKeyCode={null}
       disableKeyboardA11y={false}
       edges={edges}

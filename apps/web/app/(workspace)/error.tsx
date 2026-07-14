@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 
 export default function WorkspaceError({ reset }: { error: Error & { digest?: string }; reset: () => void }) {
   return (
-    <main className="mx-auto grid min-h-[60dvh] w-full max-w-2xl place-content-center gap-4 p-6 text-center">
+    <section className="mx-auto grid min-h-[60dvh] w-full max-w-2xl place-content-center gap-4 p-6 text-center">
       <p className="text-sm font-semibold text-destructive-foreground">Workspace route error</p>
       <h1 className="text-2xl font-semibold tracking-tight">This view could not be opened.</h1>
       <p className="text-sm text-muted-foreground">
@@ -14,6 +14,6 @@ export default function WorkspaceError({ reset }: { error: Error & { digest?: st
         <Button onClick={reset}>Try again</Button>
         <Button asChild variant="outline"><a href="/integrations">Open Integrations</a></Button>
       </div>
-    </main>
+    </section>
   );
 }

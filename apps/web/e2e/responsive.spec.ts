@@ -1,9 +1,28 @@
 import { expect, test } from './fixtures';
+import { screenCatalog } from './helpers/screen-catalog';
+import {
+  expectNoHorizontalOverflow,
+  openScreen,
+  standaloneTargetViolations,
+} from './helpers/screens';
 
-test('landing keeps its primary content inside the viewport @responsive', async ({ page }) => {
-  await page.goto('/');
+const responsiveRouteClasses = new Set([
+  'landing',
+  'provider-onboarding',
+  'integration-library',
+  'intent',
+  'overview',
+  'decisions',
+  'canvas',
+  'activity',
+  'settings',
+]);
 
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  expect(overflow, 'horizontal page overflow in CSS pixels').toBeLessThanOrEqual(1);
-});
+for (const screen of screenCatalog.filter((entry) => responsiveRouteClasses.has(entry.id))) {
+  test(`${screen.label} has no viewport overflow and usable standalone targets @responsive`, async ({ seededPage }) => {
+    await openScreen(seededPage, screen);
+    await expectNoHorizontalOverflow(seededPage, screen.label);
+    const violations = await standaloneTargetViolations(seededPage);
+    expect(violations, `${screen.label} standalone targets smaller than 24×24 CSS pixels`).toEqual([]);
+  });
+}

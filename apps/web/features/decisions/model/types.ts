@@ -10,6 +10,7 @@ export type DecisionResolutionAttempt = {
   optionId: string;
   promoteToRule: boolean;
   expectedDraftChecksum: string;
+  answer?: unknown;
 };
 
 export type DecisionMutationResult = {

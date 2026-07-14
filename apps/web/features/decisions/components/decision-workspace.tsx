@@ -1,6 +1,14 @@
 'use client';
 
-import { AlertCircle, CheckCircle2, RefreshCw, Search } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  List,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IntegrationDecision } from '@morphism/domain';
 
@@ -55,8 +63,10 @@ export function DecisionWorkspace({
   const [filter, setFilter] = useState<DecisionFilter>('all');
   const [query, setQuery] = useState('');
   const [oneByOne, setOneByOne] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [fullReview, setFullReview] = useState(false);
   const [promoteToRule, setPromoteToRule] = useState(false);
+  const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
@@ -85,7 +95,7 @@ export function DecisionWorkspace({
     if (!focusAfterSelection.current) return;
     focusAfterSelection.current = false;
     headingRef.current?.focus();
-  }, [activeId]);
+  }, [activeId, queueOpen]);
 
   const reviewItems = useMemo(
     () => (fullReview ? items : items.filter((decision) => decision.status === 'open')),
@@ -95,7 +105,9 @@ export function DecisionWorkspace({
     () => filterDecisions(reviewItems, filter, query),
     [filter, query, reviewItems],
   );
+  const visibleOpenItems = visibleItems.filter((decision) => decision.status === 'open');
   useEffect(() => {
+    if (pending) return;
     if (
       visibleItems.length > 0 &&
       !visibleItems.some((decision) => decision.id === activeId)
@@ -103,29 +115,32 @@ export function DecisionWorkspace({
       setActiveId(visibleItems[0]!.id);
       setPromoteToRule(false);
     }
-  }, [activeId, visibleItems]);
+  }, [activeId, pending, visibleItems]);
   const active =
     items.find((decision) => decision.id === activeId) ??
     visibleItems[0] ??
     items.find((decision) => decision.status === 'open') ??
     items[0];
   const openItems = items.filter((decision) => decision.status === 'open');
-  const activeOpenPosition = Math.max(0, openItems.findIndex((decision) => decision.id === active?.id));
+  const activeReviewPosition = Math.max(
+    0,
+    visibleItems.findIndex((decision) => decision.id === active?.id),
+  );
 
   const selectRelative = useCallback(
     (direction: 1 | -1) => {
       if (!active) return;
-      const next = nextOpenDecision(items, active.id, direction);
+      const next = nextOpenDecision(visibleItems, active.id, direction);
       if (!next) return;
       focusAfterSelection.current = true;
       setActiveId(next.id);
       setPromoteToRule(false);
     },
-    [active, items],
+    [active, visibleItems],
   );
 
   const resolveDecision = useCallback(
-    async (optionId: string) => {
+    async (optionId: string, answer?: unknown) => {
       if (!active || !checksum || pending) return;
       const option = active.options.find((candidate) => candidate.id === optionId);
       const optionLabel = option?.label ?? optionId;
@@ -134,6 +149,7 @@ export function DecisionWorkspace({
         optionId,
         promoteToRule,
         expectedDraftChecksum: checksum,
+        ...(answer !== undefined ? { answer } : {}),
       };
       const previous = items;
       setPending(true);
@@ -161,10 +177,14 @@ export function DecisionWorkspace({
           setAnnouncement('Decision left open. The active draft was not changed.');
           return;
         }
+        const updatedItems = previous.map((decision) =>
+          decision.id === active.id ? updatedDecision : decision,
+        );
+        const nextReviewItems = fullReview
+          ? updatedItems
+          : updatedItems.filter((decision) => decision.status === 'open');
         const next = nextOpenDecision(
-          previous.map((decision) =>
-            decision.id === active.id ? updatedDecision : decision,
-          ),
+          filterDecisions(nextReviewItems, filter, query),
           active.id,
           1,
         );
@@ -173,6 +193,11 @@ export function DecisionWorkspace({
           setActiveId(next.id);
         }
         setPromoteToRule(false);
+        setAnswers((current) => {
+          const next = { ...current };
+          delete next[active.id];
+          return next;
+        });
         setAnnouncement('Decision resolved. The active draft and linked views were updated.');
       } catch (caught) {
         setItems(previous);
@@ -196,12 +221,19 @@ export function DecisionWorkspace({
         setPending(false);
       }
     },
-    [active, checksum, items, onResolve, pending, promoteToRule],
+    [active, checksum, filter, fullReview, items, onResolve, pending, promoteToRule, query],
   );
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) {
+      if (
+        evidenceOpen ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        isTypingTarget(event.target)
+      ) {
         return;
       }
       const key = event.key.toLocaleLowerCase();
@@ -224,7 +256,7 @@ export function DecisionWorkspace({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [active, onOpenCanvas, resolveDecision, selectRelative]);
+  }, [active, evidenceOpen, onOpenCanvas, resolveDecision, selectRelative]);
 
   if (!active) {
     return (
@@ -237,11 +269,11 @@ export function DecisionWorkspace({
   }
 
   return (
-    <main className={styles.page}>
+    <section aria-labelledby="decisions-heading" className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
           <p className={styles.eyebrow}>Exception-first review</p>
-          <h2>Decisions</h2>
+          <h2 id="decisions-heading">Decisions</h2>
           <span>
             Review only ambiguity, risk, missing requirements, and consequential assumptions.
           </span>
@@ -336,28 +368,86 @@ export function DecisionWorkspace({
         </label>
       </div>
 
-      <div className={styles.reviewLayout} data-one-by-one={oneByOne || undefined}>
-        <aside className={styles.queuePanel} aria-label="Decision queue">
+      <div
+        className={styles.reviewLayout}
+        data-one-by-one={oneByOne || undefined}
+        data-queue-open={queueOpen || undefined}
+      >
+        <div className={styles.mobileReviewControls}>
+          <Button
+            aria-controls="decision-queue-panel"
+            aria-expanded={queueOpen}
+            className={styles.queueToggle}
+            onClick={() => setQueueOpen((current) => !current)}
+            type="button"
+            variant="outline"
+          >
+            <List aria-hidden="true" />
+            {queueOpen ? 'Hide decision queue' : `Show decision queue (${visibleItems.length})`}
+          </Button>
+          <div aria-label="Decision navigation" role="group">
+            <Button
+              aria-label="Previous decision"
+              disabled={visibleOpenItems.length <= 1}
+              onClick={() => {
+                setQueueOpen(false);
+                selectRelative(-1);
+              }}
+              size="icon"
+              type="button"
+              variant="outline"
+            >
+              <ChevronLeft aria-hidden="true" />
+            </Button>
+            <Button
+              aria-label="Next decision"
+              disabled={visibleOpenItems.length <= 1}
+              onClick={() => {
+                setQueueOpen(false);
+                selectRelative(1);
+              }}
+              size="icon"
+              type="button"
+              variant="outline"
+            >
+              <ChevronRight aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        <aside className={styles.queuePanel} aria-label="Decision queue" id="decision-queue-panel">
           <div className={styles.queueProgress}>
             <strong>{openItems.length} open</strong>
             <span>{items.length - openItems.length} reviewed</span>
           </div>
           <DecisionQueue decisions={visibleItems} activeId={active.id} onSelect={(id) => {
+            focusAfterSelection.current = true;
             setActiveId(id);
             setPromoteToRule(false);
+            setQueueOpen(false);
           }} />
         </aside>
         <DecisionInspector
+          answer={answers[active.id]}
           decision={active}
           disabled={pending || !checksum}
+          onAnswerChange={(value) =>
+            setAnswers((current) => {
+              if (value === undefined) {
+                const next = { ...current };
+                delete next[active.id];
+                return next;
+              }
+              return { ...current, [active.id]: value };
+            })
+          }
           onCanvas={() => onOpenCanvas(active.id)}
           onEvidence={() => setEvidenceOpen(true)}
           onPromoteToRuleChange={setPromoteToRule}
-          onResolve={(optionId) => void resolveDecision(optionId)}
-          position={activeOpenPosition + 1}
+          onResolve={(optionId, answer) => void resolveDecision(optionId, answer)}
+          position={activeReviewPosition + 1}
           promoteToRule={promoteToRule}
           ref={headingRef}
-          total={openItems.length || items.length}
+          total={visibleItems.length || items.length}
         />
       </div>
 
@@ -365,6 +455,6 @@ export function DecisionWorkspace({
       <p aria-live="polite" className="sr-only">{announcement}</p>
       <EvidenceDialog decision={active} open={evidenceOpen} onOpenChange={setEvidenceOpen} />
 
-    </main>
+    </section>
   );
 }

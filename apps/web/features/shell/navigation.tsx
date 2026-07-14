@@ -1,6 +1,8 @@
 import { Activity, Boxes, PlugZap, Settings } from 'lucide-react';
 import Link from 'next/link';
+import { Fragment } from 'react';
 
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 export const primaryDestinations = [
@@ -29,10 +31,10 @@ export function PrimaryNavigation({
     <nav aria-label={label} className="product-navigation">
       {primaryDestinations.map(({ href, icon: Icon, label: destinationLabel }) => {
         const current = destinationIsCurrent(pathname, href);
-        return (
+        const destination = (
           <Link
-            key={href}
             href={href}
+            prefetch={false}
             aria-current={current ? 'page' : undefined}
             aria-label={collapsed ? destinationLabel : undefined}
             className={cn('product-navigation__link', current && 'is-current')}
@@ -41,6 +43,14 @@ export function PrimaryNavigation({
             <Icon aria-hidden="true" />
             <span>{destinationLabel}</span>
           </Link>
+        );
+        return collapsed ? (
+          <Tooltip key={href}>
+            <TooltipTrigger asChild>{destination}</TooltipTrigger>
+            <TooltipContent side="right">{destinationLabel}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Fragment key={href}>{destination}</Fragment>
         );
       })}
     </nav>

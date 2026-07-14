@@ -5,6 +5,7 @@ import {
 } from '@morphism/domain';
 
 import { API_BASE_URL, ApiError, apiRequest } from '@/features/shared/api/client';
+import { workspaceQueryKeys } from '@/features/workspace/api/workspace';
 
 export type DownloadedPackage = {
   blob: Blob;
@@ -66,7 +67,7 @@ async function errorFromResponse(response: Response): Promise<ApiError> {
 }
 
 export const exportQueryKeys = {
-  manifest: (integrationId: string) => ['integration', integrationId, 'export-manifest'] as const,
+  manifest: workspaceQueryKeys.exportManifest,
   capabilities: (integrationId: string) =>
     ['integration', integrationId, 'export-capabilities'] as const,
 };

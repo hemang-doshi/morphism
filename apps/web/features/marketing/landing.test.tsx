@@ -28,6 +28,7 @@ describe('Morphism landing experience', () => {
 
     expect(screen.getAllByRole('listitem')).toHaveLength(5);
     expect(screen.getByText('Describe')).toBeInTheDocument();
-    expect(screen.getByText('Create PR or download')).toBeInTheDocument();
+    expect(screen.getByText('Approve & download')).toBeInTheDocument();
+    expect(screen.queryByText(/create pr/i)).not.toBeInTheDocument();
   });
 });

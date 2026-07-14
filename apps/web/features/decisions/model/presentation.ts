@@ -54,8 +54,8 @@ export function nextOpenDecision(
   const open = decisions.filter((decision) => decision.status === 'open');
   if (open.length === 0) return undefined;
   const currentIndex = open.findIndex((decision) => decision.id === currentId);
-  const start = currentIndex < 0 ? 0 : currentIndex;
-  return open[(start + direction + open.length) % open.length];
+  if (currentIndex < 0) return direction === 1 ? open[0] : open[open.length - 1];
+  return open[(currentIndex + direction + open.length) % open.length];
 }
 
 export function isTypingTarget(target: EventTarget | null) {

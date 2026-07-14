@@ -208,6 +208,15 @@
   background: var(--card);
 }
 
+.flowSurface :global(.react-flow__attribution) {
+  color: var(--foreground);
+  background: var(--card);
+}
+
+.flowSurface :global(.react-flow__attribution a) {
+  color: inherit;
+}
+
 .contractNode,
 .fieldGroupNode,
 .compilerNode {
@@ -401,13 +410,22 @@
   background: var(--destructive-subtle);
 }
 
-.accessibleList {
-  overflow-x: auto;
-}
-
 .accessibleList [data-slot='table-container'] {
   max-height: 34rem;
   overflow: auto;
+}
+
+.accessibleList [data-slot='table-container']:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
+}
+
+.scrollHint {
+  display: none;
+  margin: 0;
+  padding: 0.65rem 1rem 0;
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
 }
 
 .accessibleList table {
@@ -479,7 +497,7 @@
   }
 }
 
-@media (max-width: 47.999rem) {
+@media (max-width: 48rem) {
   .page,
   .routeLoading,
   .routeError {
@@ -514,8 +532,9 @@
     overflow-x: auto;
   }
 
+  .grouping,
   .viewportActions {
-    flex-wrap: wrap;
+    display: none;
   }
 
   .visualHeading p,
@@ -525,5 +544,9 @@
 
   .visualSection {
     display: none;
+  }
+
+  .scrollHint {
+    display: block;
   }
 }

@@ -33,7 +33,7 @@ export function ExternalCallConfirmation({
         showCloseButton={false}
       >
         <DialogHeader>
-          <div className="mb-1 flex size-10 items-center justify-center rounded-lg bg-[var(--compiler-subtle)] text-[var(--compiler)]">
+          <div className="mb-1 flex size-10 items-center justify-center rounded-lg bg-accent text-[var(--compiler)]">
             <Server aria-hidden="true" className="size-5" />
           </div>
           <DialogTitle>Confirm provider request</DialogTitle>
