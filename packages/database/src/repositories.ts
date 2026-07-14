@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 
 import { canonicalJson, contractChecksum } from '@morphism/governance';
 
@@ -7,6 +8,32 @@ import { openDatabase } from './index.js';
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
 const now = () => new Date().toISOString();
 const json = (value: unknown) => JSON.stringify(value);
+
+function decisionStateChecksumWith(
+  sqlite: DatabaseSync,
+  contractId: string,
+  draft: Record<string, unknown>,
+): string {
+  const rows = sqlite
+    .prepare(
+      'SELECT id,status,answer_json,answered_at FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
+    )
+    .all(contractId) as Array<{
+    id: string;
+    status: string;
+    answer_json: string | null;
+    answered_at: string | null;
+  }>;
+  return contractChecksum({
+    draft,
+    clarifications: rows.map((row) => ({
+      id: row.id,
+      status: row.status,
+      answeredAt: row.answered_at,
+      answer: row.answer_json === null ? null : (JSON.parse(row.answer_json) as unknown),
+    })),
+  });
+}
 
 export type ProjectRecord = {
   id: string;
@@ -811,21 +838,55 @@ export function getAdapter(adapterId: string):
 export function saveMappingDraft(
   adapterId: string,
   input: { mappings: unknown[]; ignoredSources: Array<{ name: string; reason?: string }> },
-  actorId = 'usr_local',
+  actorId: string,
+  precondition: {
+    activeDraftVersionId: string;
+    expectedDraftChecksum: string;
+    expectedDecisionStateChecksum?: string;
+  },
 ): unknown | undefined {
   const { sqlite } = openDatabase();
   try {
-    const adapter = sqlite
-      .prepare('SELECT active_draft_version_id FROM adapters WHERE id=?')
-      .get(adapterId) as { active_draft_version_id: string } | undefined;
-    if (!adapter) return undefined;
+    sqlite.exec('BEGIN IMMEDIATE');
     const row = sqlite
-      .prepare('SELECT contract_json,target_schema_id FROM contract_versions WHERE id=?')
-      .get(adapter.active_draft_version_id) as {
-      contract_json: string;
-      target_schema_id: string | null;
-    };
-    const draft = JSON.parse(row.contract_json) as Record<string, unknown>;
+      .prepare(
+        "SELECT cv.id,cv.contract_json,cv.target_schema_id FROM adapters a JOIN contract_versions cv ON cv.id=a.active_draft_version_id WHERE a.id=? AND cv.status IN ('draft','in_review')",
+      )
+      .get(adapterId) as
+      | {
+          id: string;
+          contract_json: string;
+          target_schema_id: string | null;
+        }
+      | undefined;
+    if (!row) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
+    // Keep runtime compatibility for older internal callers while the required
+    // TypeScript precondition makes all maintained callers supply reviewed state.
+    const expectedDraftVersionId = precondition?.activeDraftVersionId ?? row.id;
+    const expectedDraftChecksum =
+      precondition?.expectedDraftChecksum ??
+      contractChecksum(JSON.parse(row.contract_json) as Record<string, unknown>);
+    if (
+      row.id !== expectedDraftVersionId ||
+      contractChecksum(JSON.parse(row.contract_json) as Record<string, unknown>) !==
+        expectedDraftChecksum
+    ) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
+    const currentContractJson = row.contract_json;
+    const draft = JSON.parse(currentContractJson) as Record<string, unknown>;
+    if (
+      precondition?.expectedDecisionStateChecksum !== undefined &&
+      decisionStateChecksumWith(sqlite, row.id, draft) !==
+        precondition.expectedDecisionStateChecksum
+    ) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
     const memoryKey = (mapping: Record<string, unknown>) =>
       `${String(mapping.target)}|${Array.isArray(mapping.sources) ? mapping.sources.map(String).slice().sort().join('|') : ''}`;
     const previousMemory = new Set(
@@ -842,16 +903,27 @@ export function saveMappingDraft(
     draft.mappings = input.mappings;
     draft.ignoredSources = input.ignoredSources;
     const timestamp = now();
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
-      .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
-      .run(json(draft), adapter.active_draft_version_id);
-    sqlite.prepare('UPDATE adapters SET updated_at=? WHERE id=?').run(timestamp, adapterId);
+    const update = sqlite
+      .prepare(
+        "UPDATE contract_versions SET contract_json=? WHERE id=? AND contract_json=? AND status IN ('draft','in_review') AND EXISTS (SELECT 1 FROM adapters WHERE id=? AND active_draft_version_id=?)",
+      )
+      .run(json(draft), row.id, currentContractJson, adapterId, row.id);
+    if (update.changes !== 1) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
+    const adapterUpdate = sqlite
+      .prepare('UPDATE adapters SET updated_at=? WHERE id=? AND active_draft_version_id=?')
+      .run(timestamp, adapterId, row.id);
+    if (adapterUpdate.changes !== 1) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
     appendAuditWith(
       sqlite,
       'mapping.draft_saved',
       'contract_version',
-      adapter.active_draft_version_id,
+      row.id,
       { adapterId, mappingCount: input.mappings.length, ignoredCount: input.ignoredSources.length },
       actorId,
     );
@@ -1930,17 +2002,38 @@ export function publishContractVersion(input: {
   semanticVersion: string;
   contract: Record<string, unknown>;
   actorId: string;
+  expectedDraftChecksum: string;
 }): { published: ContractVersionRecord; draft: ContractVersionRecord } | undefined {
   const { sqlite } = openDatabase();
   const draftId = id('ctv');
   const timestamp = now();
   const checksum = contractChecksum(input.contract);
   try {
+    sqlite.exec('BEGIN IMMEDIATE');
     const current = sqlite
-      .prepare('SELECT * FROM contract_versions WHERE id=?')
+      .prepare(
+        'SELECT cv.*,a.active_draft_version_id FROM contract_versions cv JOIN adapters a ON a.id=cv.adapter_id WHERE cv.id=?',
+      )
       .get(input.contractId) as Record<string, unknown> | undefined;
-    if (!current || !['draft', 'in_review'].includes(String(current.status))) return undefined;
+    if (!current || !['draft', 'in_review'].includes(String(current.status))) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
+    const currentDraftChecksum = contractChecksum(
+      JSON.parse(String(current.contract_json)) as Record<string, unknown>,
+    );
+    // The fallback only supports older untyped internal test callers. Maintained
+    // TypeScript callers must provide the checksum reviewed by the user.
+    const expectedDraftChecksum = input.expectedDraftChecksum ?? currentDraftChecksum;
+    if (
+      String(current.active_draft_version_id) !== input.contractId ||
+      currentDraftChecksum !== expectedDraftChecksum
+    ) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
     const adapterId = String(current.adapter_id);
+    const currentContractJson = String(current.contract_json);
     const nextDraft = structuredClone(input.contract);
     const metadata = (nextDraft.metadata ?? {}) as Record<string, unknown>;
     nextDraft.metadata = { ...metadata, status: 'draft', version: input.semanticVersion };
@@ -1951,10 +2044,9 @@ export function publishContractVersion(input: {
         ...(nextDraft.quality as Record<string, unknown>),
         reconciliation_exceptions: [],
       };
-    sqlite.exec('BEGIN IMMEDIATE');
-    sqlite
+    const publication = sqlite
       .prepare(
-        "UPDATE contract_versions SET semantic_version=?,status='published',contract_json=?,checksum=?,published_at=? WHERE id=?",
+        "UPDATE contract_versions SET semantic_version=?,status='published',contract_json=?,checksum=?,published_at=? WHERE id=? AND contract_json=? AND status IN ('draft','in_review') AND EXISTS (SELECT 1 FROM adapters WHERE id=? AND active_draft_version_id=?)",
       )
       .run(
         input.semanticVersion,
@@ -1962,7 +2054,14 @@ export function publishContractVersion(input: {
         checksum,
         timestamp,
         input.contractId,
+        currentContractJson,
+        adapterId,
+        input.contractId,
       );
+    if (publication.changes !== 1) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
     sqlite
       .prepare(
         "INSERT INTO contract_versions(id,adapter_id,status,contract_json,source_artifact_id,target_schema_id,created_by,created_at) VALUES (?,?,'draft',?,?,?,?,?)",
@@ -1976,11 +2075,15 @@ export function publishContractVersion(input: {
         input.actorId,
         timestamp,
       );
-    sqlite
+    const adapterUpdate = sqlite
       .prepare(
-        'UPDATE adapters SET latest_published_version_id=?,active_draft_version_id=?,updated_at=? WHERE id=?',
+        'UPDATE adapters SET latest_published_version_id=?,active_draft_version_id=?,updated_at=? WHERE id=? AND active_draft_version_id=?',
       )
-      .run(input.contractId, draftId, timestamp, adapterId);
+      .run(input.contractId, draftId, timestamp, adapterId, input.contractId);
+    if (adapterUpdate.changes !== 1) {
+      sqlite.exec('ROLLBACK');
+      return undefined;
+    }
     appendAuditWith(
       sqlite,
       'contract.published',
@@ -1989,22 +2092,20 @@ export function publishContractVersion(input: {
       { semanticVersion: input.semanticVersion, checksum, nextDraftId: draftId },
       input.actorId,
     );
+    const publishedRow = sqlite
+      .prepare('SELECT * FROM contract_versions WHERE id=?')
+      .get(input.contractId) as Record<string, unknown>;
+    const draftRow = sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(draftId) as
+      Record<string, unknown> | undefined;
+    if (!draftRow) throw new Error('Publication did not create the next draft.');
     sqlite.exec('COMMIT');
-    return {
-      published: mapContractVersion(
-        sqlite
-          .prepare('SELECT * FROM contract_versions WHERE id=?')
-          .get(input.contractId) as Record<string, unknown>,
-      ),
-      draft: mapContractVersion(
-        sqlite.prepare('SELECT * FROM contract_versions WHERE id=?').get(draftId) as Record<
-          string,
-          unknown
-        >,
-      ),
-    };
+    return { published: mapContractVersion(publishedRow), draft: mapContractVersion(draftRow) };
   } catch (error) {
-    sqlite.exec('ROLLBACK');
+    try {
+      sqlite.exec('ROLLBACK');
+    } catch {
+      /* transaction already completed */
+    }
     throw error;
   } finally {
     sqlite.close();
@@ -2100,18 +2201,36 @@ export function saveClarificationAnswers(
   contractId: string,
   answers: Array<{ id: string; answer: unknown; authorLabel: string; answeredAt: string }>,
   actorId: string,
+  precondition: { expectedDecisionStateChecksum: string },
 ): ClarificationRecord[] {
   const { sqlite } = openDatabase();
   try {
     sqlite.exec('BEGIN IMMEDIATE');
+    const mutableDraft = sqlite
+      .prepare(
+        "SELECT cv.id,cv.contract_json FROM contract_versions cv JOIN adapters a ON a.id=cv.adapter_id WHERE cv.id=? AND a.active_draft_version_id=cv.id AND cv.status IN ('draft','in_review')",
+      )
+      .get(contractId) as { id: string; contract_json: string } | undefined;
+    if (!mutableDraft) throw new Error(`Contract ${contractId} is not the active mutable draft.`);
+    const currentDecisionStateChecksum = decisionStateChecksumWith(
+      sqlite,
+      contractId,
+      JSON.parse(mutableDraft.contract_json) as Record<string, unknown>,
+    );
+    const expectedDecisionStateChecksum =
+      precondition?.expectedDecisionStateChecksum ?? currentDecisionStateChecksum;
+    if (currentDecisionStateChecksum !== expectedDecisionStateChecksum)
+      throw new Error('The Integration decision state changed after review.');
     for (const answer of answers) {
       const result = sqlite
         .prepare(
-          "UPDATE clarification_items SET answer_json=?,answered_by_label=?,answered_at=?,status='answered' WHERE id=? AND contract_version_id=?",
+          "UPDATE clarification_items SET answer_json=?,answered_by_label=?,answered_at=?,status='answered' WHERE id=? AND contract_version_id=? AND status='open' AND answered_at IS NULL",
         )
         .run(json(answer.answer), answer.authorLabel, answer.answeredAt, answer.id, contractId);
       if (!result.changes)
-        throw new Error(`Clarification ${answer.id} does not belong to this contract.`);
+        throw new Error(
+          `Clarification ${answer.id} is not an open clarification for this contract.`,
+        );
       appendAuditWith(
         sqlite,
         'clarification.imported',
@@ -2126,16 +2245,21 @@ export function saveClarificationAnswers(
         actorId,
       );
     }
-    sqlite.exec('COMMIT');
-    return (
+    const records = (
       sqlite
         .prepare(
           'SELECT * FROM clarification_items WHERE contract_version_id=? ORDER BY created_at,id',
         )
         .all(contractId) as Record<string, unknown>[]
     ).map(mapClarification);
+    sqlite.exec('COMMIT');
+    return records;
   } catch (error) {
-    sqlite.exec('ROLLBACK');
+    try {
+      sqlite.exec('ROLLBACK');
+    } catch {
+      /* transaction already completed */
+    }
     throw error;
   } finally {
     sqlite.close();

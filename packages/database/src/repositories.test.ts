@@ -1,12 +1,23 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { contractSchema } from '@morphism/contract';
+import { contractChecksum } from '@morphism/governance';
 import {
   attachTargetSchema,
   actorForSession,
+  cleanupIntegrationDeletionQuarantine,
   createAuthSession,
   createAdapter,
   createClarification,
@@ -48,6 +59,11 @@ import {
   updateSourceField,
 } from './index.js';
 
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = (await importOriginal()) as { unlinkSync: typeof unlinkSync };
+  return { ...actual, unlinkSync: vi.fn(actual.unlinkSync) };
+});
+
 let home = '';
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'morphism-repo-'));
@@ -58,6 +74,28 @@ afterEach(() => {
   delete process.env.MORPHISM_HOME;
   rmSync(home, { recursive: true, force: true });
 });
+
+function saveCurrentMappingDraft(
+  adapterId: string,
+  input: { mappings: unknown[]; ignoredSources: Array<{ name: string; reason?: string }> },
+) {
+  const workspace = getAdapter(adapterId)!;
+  return saveMappingDraft(adapterId, input, 'usr_local', {
+    activeDraftVersionId: workspace.adapter.activeDraftVersionId,
+    expectedDraftChecksum: contractChecksum(workspace.draft),
+  });
+}
+
+function currentDecisionStateChecksum(contractId: string): string {
+  const draft = getContractVersion(contractId)!.contract;
+  const clarifications = listClarifications(contractId).map((item) => ({
+    id: item.id,
+    status: item.status,
+    answeredAt: item.answeredAt,
+    answer: item.answer,
+  }));
+  return contractChecksum({ draft, clarifications });
+}
 
 describe('project and adapter repositories', () => {
   it('persists Integrations and recoverable creation drafts over the legacy adapter model', () => {
@@ -116,14 +154,12 @@ describe('project and adapter repositories', () => {
       currentStep: 'source',
       sourceDescriptor: { label: 'Supplier CSV', kind: 'file', format: 'csv' },
     });
-    expect(updateIntegration(first.id, { action: 'archive' }, mapper.id)?.status).toBe(
-      'archived',
-    );
+    expect(updateIntegration(first.id, { action: 'archive' }, mapper.id)?.status).toBe('archived');
     expect(listIntegrationRecords()).toHaveLength(1);
     expect(listIntegrationRecords(true)).toHaveLength(2);
     expect(
-      listAuditEvents({ subjectId: first.id }).events
-        .filter((event) => event.action.startsWith('integration.'))
+      listAuditEvents({ subjectId: first.id })
+        .events.filter((event) => event.action.startsWith('integration.'))
         .map((event) => event.actorId),
     ).toEqual([mapper.id, mapper.id, mapper.id]);
   });
@@ -171,6 +207,65 @@ describe('project and adapter repositories', () => {
     });
   });
 
+  it('returns a committed deletion when final cleanup is deferred and removes its tombstone later', () => {
+    const integration = createIntegration({ name: 'Deferred cleanup' });
+    const retainedPath = join(home, 'retained', `${integration.id}.enc`);
+    writeFileSync(retainedPath, 'encrypted-test-bytes');
+    const database = openDatabase();
+    database.sqlite
+      .prepare(
+        "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,retention_mode,status,encrypted_path,created_by,created_at) VALUES ('src_deferred',?,'input.json','json','sha256:test',10,'encrypted','ready',?,'usr_local',CURRENT_TIMESTAMP)",
+      )
+      .run(integration.id, retainedPath);
+    database.sqlite.close();
+    const finalCleanupFailure = Object.assign(new Error('Injected final cleanup failure.'), {
+      code: 'EBUSY',
+    });
+    vi.mocked(unlinkSync).mockImplementationOnce(() => {
+      throw finalCleanupFailure;
+    });
+
+    expect(deleteDraftIntegration(integration.id, 'usr_local')).toEqual({ deleted: true });
+    expect(getIntegrationRecord(integration.id)).toBeUndefined();
+    expect(existsSync(retainedPath)).toBe(false);
+    const tombstones = readdirSync(join(home, 'retained')).filter((entry) =>
+      entry.includes('.morphism-delete-'),
+    );
+    expect(tombstones).toHaveLength(1);
+    expect(existsSync(join(home, 'retained', tombstones[0]!))).toBe(true);
+
+    expect(cleanupIntegrationDeletionQuarantine()).toEqual({
+      removed: 1,
+      restored: 0,
+      pending: 0,
+    });
+    expect(existsSync(join(home, 'retained', tombstones[0]!))).toBe(false);
+  });
+
+  it('restores a durable tombstone when the database transaction did not commit', () => {
+    const integration = createIntegration({ name: 'Interrupted deletion' });
+    const retainedPath = join(home, 'retained', `${integration.id}.enc`);
+    const tombstone = `${retainedPath}.morphism-delete-${'0'.repeat(32)}`;
+    writeFileSync(retainedPath, 'encrypted-test-bytes');
+    const database = openDatabase();
+    database.sqlite
+      .prepare(
+        "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,retention_mode,status,encrypted_path,created_by,created_at) VALUES ('src_interrupted',?,'input.json','json','sha256:test',10,'encrypted','ready',?,'usr_local',CURRENT_TIMESTAMP)",
+      )
+      .run(integration.id, retainedPath);
+    database.sqlite.close();
+    renameSync(retainedPath, tombstone);
+
+    expect(cleanupIntegrationDeletionQuarantine()).toEqual({
+      removed: 0,
+      restored: 1,
+      pending: 0,
+    });
+    expect(existsSync(retainedPath)).toBe(true);
+    expect(existsSync(tombstone)).toBe(false);
+    expect(getIntegrationRecord(integration.id)).toBeDefined();
+  });
+
   it('rolls back database deletion when its audit record cannot be written', () => {
     const integration = createIntegration({ name: 'Atomic deletion' });
     const retainedPath = join(home, 'retained', `${integration.id}.enc`);
@@ -192,6 +287,57 @@ describe('project and adapter repositories', () => {
     database.sqlite.close();
 
     expect(() => deleteDraftIntegration(integration.id, 'usr_local')).toThrow(/audit unavailable/);
+    expect(getIntegrationRecord(integration.id)).toBeDefined();
+    expect(existsSync(retainedPath)).toBe(true);
+  });
+
+  it('restores already staged files when a later cleanup path is invalid', () => {
+    const integration = createIntegration({ name: 'Partially invalid cleanup' });
+    const retainedPath = join(home, 'retained', `${integration.id}.enc`);
+    const invalidPath = join(home, 'retained', `${integration.id}-directory`);
+    writeFileSync(retainedPath, 'encrypted-test-bytes');
+    mkdirSync(invalidPath);
+    const database = openDatabase();
+    const insert = database.sqlite.prepare(
+      "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,retention_mode,status,encrypted_path,created_by,created_at) VALUES (?,?,?,'json','sha256:test',10,'encrypted','ready',?,'usr_local',CURRENT_TIMESTAMP)",
+    );
+    insert.run('src_partial_valid', integration.id, 'valid.json', retainedPath);
+    insert.run('src_partial_invalid', integration.id, 'invalid.json', invalidPath);
+    database.sqlite.close();
+
+    expect(deleteDraftIntegration(integration.id, 'usr_local')).toEqual({
+      deleted: false,
+      reason: 'cleanup_failed',
+    });
+    expect(getIntegrationRecord(integration.id)).toBeDefined();
+    expect(existsSync(retainedPath)).toBe(true);
+    expect(existsSync(invalidPath)).toBe(true);
+  });
+
+  it('rechecks deletion eligibility immediately before removing the Integration', () => {
+    const integration = createIntegration({ name: 'Deletion eligibility race' });
+    const retainedPath = join(home, 'retained', `${integration.id}.enc`);
+    writeFileSync(retainedPath, 'encrypted-test-bytes');
+    const database = openDatabase();
+    database.sqlite
+      .prepare(
+        "INSERT INTO source_artifacts(id,adapter_id,filename,format,checksum,size_bytes,retention_mode,status,encrypted_path,created_by,created_at) VALUES ('src_race',?,'input.json','json','sha256:test',10,'encrypted','ready',?,'usr_local',CURRENT_TIMESTAMP)",
+      )
+      .run(integration.id, retainedPath);
+    database.sqlite.exec(`
+      CREATE TRIGGER publish_during_integration_delete
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action='integration.deleted'
+      BEGIN
+        UPDATE contract_versions SET status='published' WHERE adapter_id=NEW.subject_id;
+      END;
+    `);
+    database.sqlite.close();
+
+    expect(deleteDraftIntegration(integration.id, 'usr_local')).toEqual({
+      deleted: false,
+      reason: 'published_versions',
+    });
     expect(getIntegrationRecord(integration.id)).toBeDefined();
     expect(existsSync(retainedPath)).toBe(true);
   });
@@ -224,7 +370,7 @@ describe('project and adapter repositories', () => {
       lastVerifiedAt: passed.completedAt,
     });
 
-    saveMappingDraft(integration.id, {
+    saveCurrentMappingDraft(integration.id, {
       mappings: [
         {
           id: 'map_sku',
@@ -249,16 +395,24 @@ describe('project and adapter repositories', () => {
       integrationId: integration.id,
       kind: 'local',
       status: 'failed',
-      summary: { total: 1, failed: 1 },
+      summary: {
+        total: 3,
+        failed: 3,
+        checks: [
+          { id: 'required-id', status: 'failed', blocking: true },
+          { id: 'required-email', status: 'failed', blocking: true },
+          { id: 'optional-note', status: 'failed', blocking: false },
+        ],
+      },
       actorId: verifier.id,
     })!;
-    expect(getIntegrationOperationalFacts(integration.id).blockingFailureCount).toBe(1);
+    expect(getIntegrationOperationalFacts(integration.id).blockingFailureCount).toBe(2);
     expect(listIntegrationVerificationRuns(integration.id, { currentChecksumOnly: true })).toEqual([
       current,
     ]);
     expect(
-      listAuditEvents({ action: 'integration.verification_failed', subjectId: current.id }).events[0]
-        ?.actorId,
+      listAuditEvents({ action: 'integration.verification_failed', subjectId: current.id })
+        .events[0]?.actorId,
     ).toBe(verifier.id);
   });
 
@@ -280,9 +434,7 @@ describe('project and adapter repositories', () => {
       schema: { type: 'object', properties: { id: { type: 'string' } } },
     });
     const database = openDatabase();
-    database.sqlite
-      .prepare("UPDATE source_artifacts SET status='ready' WHERE id=?")
-      .run(source.id);
+    database.sqlite.prepare("UPDATE source_artifacts SET status='ready' WHERE id=?").run(source.id);
     database.sqlite.close();
 
     expect(getIntegrationRecord(adapter.id)).toMatchObject({
@@ -302,9 +454,7 @@ describe('project and adapter repositories', () => {
       expect.arrayContaining([expect.objectContaining({ id: adapter.id })]),
     );
     expect(listIntegrationRecords(true)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: adapter.id, status: 'archived' }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ id: adapter.id, status: 'archived' })]),
     );
     expect(getIntegrationRecord(adapter.id)).toMatchObject({
       id: adapter.id,
@@ -338,8 +488,8 @@ describe('project and adapter repositories', () => {
       locked: true,
       reversible: 'full',
     };
-    saveMappingDraft(adapter!.id, { mappings: [mapping], ignoredSources: [] });
-    saveMappingDraft(adapter!.id, { mappings: [mapping], ignoredSources: [] });
+    saveCurrentMappingDraft(adapter!.id, { mappings: [mapping], ignoredSources: [] });
+    saveCurrentMappingDraft(adapter!.id, { mappings: [mapping], ignoredSources: [] });
     expect(listMappingMemory(adapter!.id)).toMatchObject([
       { targetPath: 'sku', sourceNames: ['item_code'], aliases: ['vendor_sku'], approvals: 1 },
     ]);
@@ -408,6 +558,7 @@ describe('project and adapter repositories', () => {
           },
         ],
         'usr_local',
+        { expectedDecisionStateChecksum: currentDecisionStateChecksum(contractId) },
       )[0],
     ).toMatchObject({ status: 'answered', answer: 'sku', answeredByLabel: 'Supplier owner' });
     expect(listClarifications(contractId)).toHaveLength(1);
@@ -419,11 +570,12 @@ describe('project and adapter repositories', () => {
         metadata: { name: 'Catalogue', version: '1.0.0', status: 'published' },
       },
       actorId: 'usr_local',
+      expectedDraftChecksum: contractChecksum(record.contract),
     })!;
     const checksum = published.published.checksum;
     expect(published.published).toMatchObject({ status: 'published', semanticVersion: '1.0.0' });
     expect(published.draft.id).not.toBe(contractId);
-    saveMappingDraft(adapter.id, {
+    saveCurrentMappingDraft(adapter.id, {
       mappings: [
         {
           id: 'new',
@@ -593,44 +745,42 @@ describe('project and adapter repositories', () => {
         }),
         source.id,
       );
-    database.sqlite
-      .prepare('UPDATE contract_versions SET contract_json=? WHERE id=?')
-      .run(
-        JSON.stringify({
-          spec: 'morphism.contract.v1',
-          metadata: { name: 'Private catalogue', version: '0.1.0', status: 'draft' },
-          tests: {
-            fixtures: [
-              {
-                input: '/Users/private/morphism/input.json',
-                expected: '/Users/private/morphism/expected.json',
-              },
-            ],
-          },
-          quality: {
-            fixtures: [
-              {
-                id: 'private-golden',
-                name: 'Private golden row',
-                input: [{ email: 'fixture-person@example.com' }],
-                expected: [{ contact: { email: 'fixture-person@example.com' } }],
-                accepted: true,
-              },
-            ],
-          },
-          drift: {
-            findings: [
-              {
-                kind: 'enum_added',
-                field: 'country',
-                before: ['US'],
-                after: ['PRIVATE-COUNTRY'],
-              },
-            ],
-          },
-        }),
-        adapter.activeDraftVersionId,
-      );
+    database.sqlite.prepare('UPDATE contract_versions SET contract_json=? WHERE id=?').run(
+      JSON.stringify({
+        spec: 'morphism.contract.v1',
+        metadata: { name: 'Private catalogue', version: '0.1.0', status: 'draft' },
+        tests: {
+          fixtures: [
+            {
+              input: '/Users/private/morphism/input.json',
+              expected: '/Users/private/morphism/expected.json',
+            },
+          ],
+        },
+        quality: {
+          fixtures: [
+            {
+              id: 'private-golden',
+              name: 'Private golden row',
+              input: [{ email: 'fixture-person@example.com' }],
+              expected: [{ contact: { email: 'fixture-person@example.com' } }],
+              accepted: true,
+            },
+          ],
+        },
+        drift: {
+          findings: [
+            {
+              kind: 'enum_added',
+              field: 'country',
+              before: ['US'],
+              after: ['PRIVATE-COUNTRY'],
+            },
+          ],
+        },
+      }),
+      adapter.activeDraftVersionId,
+    );
     database.sqlite.close();
 
     const safe = exportProjectBundle(project.id)!;
@@ -717,9 +867,7 @@ describe('project and adapter repositories', () => {
     };
     const database = openDatabase();
     database.sqlite
-      .prepare(
-        "UPDATE source_artifacts SET status='ready',profile_json=? WHERE id=?",
-      )
+      .prepare("UPDATE source_artifacts SET status='ready',profile_json=? WHERE id=?")
       .run(
         JSON.stringify({
           fingerprint: contract.source.fingerprint,

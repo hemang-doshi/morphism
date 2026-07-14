@@ -13,7 +13,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { contractSchema, mappingSchema } from '@morphism/contract';
 import type { Contract, JsonValue } from '@morphism/contract';
 import { compileAdapterBundle, writeAdapterBundle } from '@morphism/compiler';
+import { externalCallPreviewSchema } from '@morphism/domain';
 import {
+  applyIntegrationBuildResult,
   attachTargetSchema,
   attachSourceToDraft,
   actorForSession,
@@ -22,6 +24,7 @@ import {
   createClarification,
   createDriftDraft,
   createExecution,
+  createIntegrationVerificationRun,
   clearAIProviderEncryptedSecret,
   createAdapter,
   createAICall,
@@ -70,6 +73,7 @@ import {
   findActiveAIAnalysisTask,
   getAIAnalysisTask,
   type AIProviderConfigRecord,
+  type AIAnalysisTaskRecord,
   type WorkspaceActor,
   type WorkspaceRole,
   updateProject,
@@ -101,6 +105,8 @@ import {
 import {
   assertSafeCustomEndpoint,
   combineAIWithDeterministic,
+  interpretIntegrationIntent,
+  interpretIntegrationRule,
   preparePrivacyPreview,
   providerEndpoint,
   PROVIDER_ATTEMPT_TIMEOUT_MS,
@@ -129,6 +135,7 @@ import {
   setSessionProviderSecret,
 } from './provider-secrets.js';
 import { AIAnalysisTaskManager } from './ai-analysis.js';
+import { providerConfigurationRevision } from './provider-revision.js';
 import {
   clearSessionCookie,
   hashPassword,
@@ -138,6 +145,18 @@ import {
   sessionTokenHash,
   verifyPassword,
 } from './auth.js';
+import {
+  presentSourceForBrowser,
+  presentExecutionForBrowser,
+  sanitizeClarificationForBrowser,
+  sanitizeContractForBrowser,
+  presentTargetForBrowser,
+  sanitizeJsonSchemaForBrowser,
+  sanitizeTestResultsForBrowser,
+} from './privacy.js';
+import { registerIntegrationRoutes } from './integration-routes.js';
+import { latestIntegrationBuildTask } from './integration-service.js';
+import { contractForWorkspace, qualityConfigFromDraft } from './workspace-contract.js';
 
 const objectBody = { type: 'object', additionalProperties: false } as const;
 const fail = (statusCode: number, message: string) =>
@@ -205,25 +224,23 @@ function providerSecret(record: AIProviderConfigRecord): string | undefined {
 function providerConnectionFailure(error: unknown): string {
   const details =
     typeof error === 'object' && error !== null
-      ? (error as { statusCode?: unknown; responseBody?: unknown })
+      ? (error as { statusCode?: unknown })
       : {};
   const status = typeof details.statusCode === 'number' ? ` (HTTP ${details.statusCode})` : '';
-  const responseMessage =
-    typeof details.responseBody === 'string' ? providerResponseMessage(details.responseBody) : undefined;
-  const message = responseMessage ?? (error instanceof Error ? error.message : undefined);
-  return `Provider connection test failed${status}${message ? `: ${message}` : '.'}`;
-}
-function providerResponseMessage(body: string): string | undefined {
-  try {
-    const parsed = JSON.parse(body) as { error?: { message?: unknown }; message?: unknown };
-    const message = parsed.error?.message ?? parsed.message;
-    return typeof message === 'string' && message.trim() ? message.trim().slice(0, 500) : undefined;
-  } catch {
-    return undefined;
-  }
+  return `Provider connection test failed${status}. Check the provider, model, endpoint, and credential, then retry.`;
 }
 function publicProvider(record: AIProviderConfigRecord) {
   const config = providerConfig(record);
+  const safeEndpoint = config.endpoint
+    ? (() => {
+        const url = new URL(config.endpoint);
+        url.username = '';
+        url.password = '';
+        url.search = '';
+        url.hash = '';
+        return url.toString();
+      })()
+    : undefined;
   const secretStatus = getSessionProviderSecret(record.id)
     ? 'session'
     : environmentProviderSecret(record.provider)
@@ -233,6 +250,7 @@ function publicProvider(record: AIProviderConfigRecord) {
         : 'missing';
   return {
     ...config,
+    ...(safeEndpoint ? { endpoint: safeEndpoint } : {}),
     endpointHost: new URL(providerEndpoint(config)).host,
     secretStatus,
     runtimeMode:
@@ -245,110 +263,116 @@ function publicProvider(record: AIProviderConfigRecord) {
   };
 }
 
-function qualityConfigFromDraft(draftValue: unknown): QualityConfig {
-  const draft = (draftValue ?? {}) as Record<string, unknown>;
-  const quality = (draft.quality ?? {}) as Record<string, unknown>;
+function providerTestCall(record: AIProviderConfigRecord) {
+  const endpoint = new URL(providerEndpoint(providerConfig(record)));
+  endpoint.username = '';
+  endpoint.password = '';
+  endpoint.search = '';
+  endpoint.hash = '';
+  const credentialStorage = getSessionProviderSecret(record.id)
+    ? ('session' as const)
+    : environmentProviderSecret(record.provider)
+      ? ('environment' as const)
+      : record.encryptedSecret
+        ? ('encrypted' as const)
+        : null;
+  if (!credentialStorage) throw fail(409, 'Provider key is not configured.');
   return {
-    failurePolicy:
-      quality.failure_policy === 'reject' || quality.failure_policy === 'fail_job'
-        ? quality.failure_policy
-        : quality.failurePolicy === 'reject' || quality.failurePolicy === 'fail_job'
-          ? quality.failurePolicy
-          : 'quarantine',
-    validations: Array.isArray(draft.validations)
-      ? (draft.validations as QualityConfig['validations'])
-      : [],
-    reconciliation: Array.isArray(draft.reconciliation)
-      ? (draft.reconciliation as QualityConfig['reconciliation'])
-      : [],
-    fixtures: Array.isArray(quality.fixtures)
-      ? (quality.fixtures as QualityConfig['fixtures'])
-      : [],
-    exceptions: Array.isArray(quality.reconciliation_exceptions)
-      ? (quality.reconciliation_exceptions as NonNullable<QualityConfig['exceptions']>)
-      : [],
+    environment: 'development' as const,
+    method: 'POST',
+    endpoint: endpoint.toString(),
+    payload: {
+      purpose: 'provider_connection_test',
+      integrationDataIncluded: false,
+      prompt: '[fixed Morphism connection verification]',
+    },
+    credentialLabel: `${record.provider} · ${record.model}`,
+    credentialStorage,
+    sideEffect:
+      'Sends a minimal connection verification request; no Integration data is included.',
   };
 }
 
-function contractForWorkspace(workspace: NonNullable<ReturnType<typeof getAdapter>>): Contract {
-  const draft = workspace.draft as Partial<Contract> & { mappings?: Contract['mappings'] };
-  const profile = workspace.sources.find((item) => item.status === 'ready' && item.profile)
-    ?.profile as
-    { fingerprint?: string; fields?: Array<{ name: string; inferredType: string }> } | undefined;
-  const target = workspace.target as { checksum?: string; schema_json?: string } | null;
-  const targetFields = target?.schema_json
-    ? importJsonSchema(JSON.parse(target.schema_json)).fields
-    : [];
-  const value: Contract = {
-    spec: 'morphism.contract.v1',
-    metadata: {
-      name: draft.metadata?.name ?? workspace.adapter.name,
-      version: draft.metadata?.version ?? '0.1.0',
-      status: draft.metadata?.status ?? 'draft',
-      ...(draft.metadata?.description ? { description: draft.metadata.description } : {}),
-    },
-    source: {
-      format: (workspace.sources[0]?.format ?? 'json') as Contract['source']['format'],
-      fingerprint: profile?.fingerprint ?? 'sha256:unprofiled',
-      fields: Object.fromEntries(
-        (profile?.fields ?? []).map((field) => [field.name, { type: field.inferredType }]),
-      ),
-    },
-    target: {
-      fingerprint: target?.checksum ?? 'sha256:undefined-target',
-      required_fields: targetFields
-        .filter((field) => field.type !== 'object' && field.required)
-        .map((field) => field.path),
-    },
-    mappings: draft.mappings ?? [],
-    validations: draft.validations ?? [],
-    reconciliation: draft.reconciliation ?? [],
-    tests: draft.tests ?? {
-      fixtures: [],
-      requirements: {
-        deterministic_rerun: true,
-        mapping_completeness: true,
-        target_schema: true,
-      },
-    },
-    quality: {
-      failure_policy: qualityConfigFromDraft(workspace.draft).failurePolicy,
-      fixtures: qualityConfigFromDraft(workspace.draft).fixtures,
-      reconciliation_exceptions: qualityConfigFromDraft(workspace.draft).exceptions ?? [],
-    },
-    approvals: draft.approvals ?? { policy: 'self', records: [] },
-    compatibility: draft.compatibility ?? {},
-    provenance: draft.provenance ?? {
-      generated_by: 'morphism',
-      application_version: '0.1.0',
-    },
+function providerRevisionIsVerified(record: AIProviderConfigRecord, secret: string): boolean {
+  const revision = providerConfigurationRevision(record, secret);
+  return listAICalls().some((call) => {
+    if (
+      call.provider_config_id !== record.id ||
+      call.task !== 'connection_test' ||
+      call.status !== 'received'
+    )
+      return false;
+    const metadata = JSON.parse(String(call.metadata_json)) as Record<string, unknown>;
+    return metadata.providerConfigRevision === revision;
+  });
+}
+
+function localVerificationChecks(integrationId: string) {
+  const workspace = getAdapter(integrationId);
+  if (!workspace) throw fail(404, 'Integration not found.');
+  const target = workspace.target as { schema_json?: string } | null;
+  if (!target?.schema_json)
+    throw fail(409, 'Local verification requires a destination contract.');
+  const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
+  if (!source?.profile) throw fail(409, 'Local verification requires a profiled source.');
+  const fields = importJsonSchema(JSON.parse(target.schema_json)).fields;
+  const profile = source.profile as { previewRows?: SampledRow[] };
+  return runTestBench(
+    contractForWorkspace(workspace),
+    fields,
+    qualityConfigFromDraft(workspace.draft),
+    profile.previewRows ?? [],
+  );
+}
+
+function publicAIAnalysisTask(task: AIAnalysisTaskRecord) {
+  return {
+    id: task.id,
+    status: task.status,
+    stage: task.stage,
+    attemptCount: task.attemptCount,
+    retryAt: task.retryAt,
+    failure: task.failureCode
+      ? { code: task.failureCode, message: task.failureMessage ?? 'AI analysis failed.' }
+      : null,
+    result: task.status === 'completed' ? task.result : null,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    completedAt: task.completedAt,
   };
-  const parsed = contractSchema.safeParse(value);
-  if (!parsed.success)
-    throw fail(409, `Draft quality configuration is invalid: ${parsed.error.issues[0]?.message}.`);
-  return value;
 }
 
 function permittedRoles(url: string, method: string): WorkspaceRole[] | undefined {
-  if (url.startsWith('/api/v1/auth/logout'))
+  const path = url.split('?', 1)[0]!;
+  if (path.startsWith('/api/v1/auth/logout'))
     return ['owner', 'admin', 'mapper', 'reviewer', 'operator', 'viewer'];
-  if (url.startsWith('/api/v1/workspace')) return ['owner', 'admin'];
-  if (url.startsWith('/api/v1/ai/')) return ['owner', 'admin'];
-  if (url.includes('/approve')) return ['owner', 'admin', 'reviewer'];
-  if (url.includes('/publish')) return ['owner', 'admin'];
-  if (url.includes('/request-approval')) return ['owner', 'admin', 'mapper'];
-  if (url.includes('/execute') || url.includes('/export') || url.startsWith('/api/v1/executions'))
+  if (path.startsWith('/api/v1/workspace')) return ['owner', 'admin'];
+  if (path.startsWith('/api/v1/integrations')) {
+    if (path.includes('/export/')) return ['owner', 'admin', 'operator'];
+    if (method === 'GET') return undefined;
+    if (path.includes('/versions/approve')) return ['owner', 'admin', 'reviewer'];
+    if (path.includes('/versions/publish')) return ['owner', 'admin'];
+    if (path.includes('/versions/request-approval')) return ['owner', 'admin', 'mapper'];
+    if (method === 'DELETE') return ['owner', 'admin'];
+    return ['owner', 'admin', 'mapper'];
+  }
+  if (path.startsWith('/api/v1/ai/tasks')) return ['owner', 'admin', 'mapper'];
+  if (path.startsWith('/api/v1/ai/')) return ['owner', 'admin'];
+  if (path.includes('/approve')) return ['owner', 'admin', 'reviewer'];
+  if (path.includes('/publish')) return ['owner', 'admin'];
+  if (path.includes('/request-approval')) return ['owner', 'admin', 'mapper'];
+  if (path.includes('/execute') || path.includes('/export') || path.startsWith('/api/v1/executions'))
     return ['owner', 'admin', 'operator'];
-  if (url.startsWith('/api/v1/projects')) return ['owner', 'admin'];
+  if (path.startsWith('/api/v1/projects')) return ['owner', 'admin'];
   if (
-    url.includes('/sources') ||
-    url.includes('/target-schema') ||
-    url.includes('/mappings') ||
-    url.includes('/suggestions') ||
-    url.includes('/quality') ||
-    url.includes('/reconciliation-exceptions') ||
-    url.includes('/clarifications') ||
-    url.includes('/drift')
+    path.includes('/sources') ||
+    path.includes('/target-schema') ||
+    path.includes('/mappings') ||
+    path.includes('/suggestions') ||
+    path.includes('/quality') ||
+    path.includes('/reconciliation-exceptions') ||
+    path.includes('/clarifications') ||
+    path.includes('/drift')
   )
     return ['owner', 'admin', 'mapper'];
   if (method !== 'GET') return ['owner', 'admin'];
@@ -381,6 +405,25 @@ function approvalSatisfied(
   return reviewers.some((item) => item.actorId !== authorId);
 }
 
+function assertExpectedDraftChecksum(request: FastifyRequest, current: Contract): string {
+  const expected = (request.query as { expectedDraftChecksum?: unknown }).expectedDraftChecksum;
+  const actual = contractChecksum(current);
+  if (expected === undefined) return actual;
+  if (typeof expected !== 'string' || !expected)
+    throw fail(400, 'Expected draft checksum is invalid.');
+  if (expected !== actual)
+    throw fail(409, 'The active draft changed. Reload Versions before continuing.');
+  return actual;
+}
+
+function assertActiveDraft(
+  workspace: NonNullable<ReturnType<typeof getAdapter>>,
+  contractId: string,
+): void {
+  if (workspace.adapter.activeDraftVersionId !== contractId)
+    throw fail(409, 'The active draft changed. Reload Versions before continuing.');
+}
+
 function clarificationItemsForPacket(
   records: ReturnType<typeof listClarifications>,
 ): ClarificationItem[] {
@@ -400,27 +443,12 @@ function csvCell(value: string): string {
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
-function redactSourceRaw<T extends { profile: unknown }>(source: T): T {
-  if (!source.profile || typeof source.profile !== 'object') return source;
-  const profile = source.profile as Record<string, unknown>;
-  const fields = Array.isArray(profile.fields)
-    ? profile.fields.map((field) => {
-        if (!field || typeof field !== 'object') return field;
-        const safe = { ...(field as Record<string, unknown>) };
-        delete safe.maskedSamples;
-        return safe;
-      })
-    : profile.fields;
-  return {
-    ...source,
-    profile: { ...profile, fields, previewRows: [] },
-  };
-}
-
 export type RouteDependencies = {
   runMappingAI: typeof runMappingAI;
   testProviderConnection: typeof testProviderConnection;
   resolveModelCapabilities: typeof resolveModelCapabilities;
+  interpretIntegrationIntent: typeof interpretIntegrationIntent;
+  interpretIntegrationRule: typeof interpretIntegrationRule;
 };
 
 export async function registerRoutes(
@@ -430,6 +458,20 @@ export async function registerRoutes(
   const executeMappingAI = dependencies.runMappingAI ?? runMappingAI;
   const executeConnectionTest = dependencies.testProviderConnection ?? testProviderConnection;
   const resolveCapabilities = dependencies.resolveModelCapabilities ?? resolveModelCapabilities;
+  const executeIntentInterpretation =
+    dependencies.interpretIntegrationIntent ?? interpretIntegrationIntent;
+  const executeRuleInterpretation =
+    dependencies.interpretIntegrationRule ?? interpretIntegrationRule;
+  const externalConfirmations = new Map<
+    string,
+    {
+      actorId: string;
+      providerConfigId: string;
+      providerRevision: string;
+      callFingerprint: string;
+      expiresAt: number;
+    }
+  >();
   const analysisTasks = new AIAnalysisTaskManager(async ({ task, signal }) => {
     const workspace = getAdapter(task.adapterId);
     if (!workspace) throw fail(404, 'Adapter no longer exists.');
@@ -445,6 +487,7 @@ export async function registerRoutes(
     const storedExclusions = task.exclusions as {
       excludedFields?: unknown;
       excludedSamples?: unknown;
+      integrationBuild?: { expectedDraftChecksum?: unknown };
     };
     const excludedFields = Array.isArray(storedExclusions.excludedFields)
       ? storedExclusions.excludedFields.filter((value): value is string => typeof value === 'string')
@@ -491,6 +534,7 @@ export async function registerRoutes(
         rawValuesIncluded: false,
       },
     });
+    let callFinished = false;
     try {
       const sourceNames = new Set(sourceFields.map((field) => field.name));
       const targetNames = new Set(
@@ -510,6 +554,9 @@ export async function registerRoutes(
         listMappingMemory(task.adapterId) as MappingMemory[],
       );
       const proposals = combineAIWithDeterministic(result.response, deterministic);
+      const parsedProposals = mappingSchema.array().safeParse(proposals);
+      if (!parsedProposals.success)
+        throw fail(502, 'Provider analysis produced an invalid mapping draft.');
       finishAICall(callId, {
         status: 'received',
         responseFingerprint: result.responseFingerprint,
@@ -522,32 +569,97 @@ export async function registerRoutes(
           rawValuesIncluded: false,
         },
       });
+      callFinished = true;
+      const provenance = {
+        provider: config.provider,
+        model: config.model,
+        endpointHost: preview.endpointHost,
+        promptTemplateVersion: preview.promptTemplateVersion,
+        contextFingerprint: preview.contextFingerprint,
+        responseFingerprint: result.responseFingerprint,
+        timestamp: new Date().toISOString(),
+        user: task.createdBy,
+        acceptedProposalIds: [],
+        rejectedProposalIds: [],
+      };
+      let application:
+        | {
+            draftChecksum: string;
+            proposalCount: number;
+            clarificationCount: number;
+            verificationRunId: string;
+          }
+        | undefined;
+      const expectedDraftChecksum = storedExclusions.integrationBuild?.expectedDraftChecksum;
+      if (typeof expectedDraftChecksum === 'string') {
+        const applied = applyIntegrationBuildResult({
+          integrationId: task.adapterId,
+          taskId: task.id,
+          expectedDraftChecksum,
+          proposals: parsedProposals.data,
+          clarifications: result.response.clarifications,
+          provenance: {
+            provider: config.provider,
+            model: config.model,
+            promptTemplate: preview.promptTemplateVersion,
+            contextFingerprint: preview.contextFingerprint,
+            responseFingerprint: result.responseFingerprint,
+          },
+          actorId: task.createdBy,
+        });
+        if (applied.kind === 'not_found') throw fail(404, 'Integration no longer exists.');
+        if (applied.kind === 'conflict')
+          throw fail(
+            409,
+            'The Integration draft changed while Morphism was building. Review the latest draft and build again.',
+          );
+        const checks = localVerificationChecks(task.adapterId);
+        const failed = checks.filter((check) => check.status === 'failed');
+        const warnings = checks.filter((check) => check.status === 'needs_expected');
+        const verification = createIntegrationVerificationRun({
+          integrationId: task.adapterId,
+          kind: 'local',
+          status: failed.some((check) => check.blocking) ? 'failed' : 'passed',
+          summary: {
+            total: checks.length,
+            passed: checks.filter((check) => check.status === 'passed').length,
+            failed: failed.length,
+            warnings: warnings.length,
+            checks: checks.map((check) => ({
+              id: check.id,
+              name: check.name,
+              status: check.status,
+              blocking: check.blocking,
+              detail: check.detail,
+            })),
+          },
+          actorId: task.createdBy,
+        });
+        if (!verification) throw fail(404, 'Integration no longer exists.');
+        application = {
+          draftChecksum: applied.draftChecksum,
+          proposalCount: applied.proposalCount,
+          clarificationCount: applied.clarificationCount,
+          verificationRunId: verification.id,
+        };
+      }
       return {
-        proposals,
+        proposals: parsedProposals.data,
         clarifications: result.response.clarifications,
-        provenance: {
-          provider: config.provider,
-          model: config.model,
-          endpointHost: preview.endpointHost,
-          promptTemplateVersion: preview.promptTemplateVersion,
-          contextFingerprint: preview.contextFingerprint,
-          responseFingerprint: result.responseFingerprint,
-          timestamp: new Date().toISOString(),
-          user: 'usr_local',
-          acceptedProposalIds: [],
-          rejectedProposalIds: [],
-        },
+        provenance,
         usage: result.usage,
+        ...(application ? { application } : {}),
       };
     } catch (error) {
-      finishAICall(callId, {
-        status: 'failed',
-        metadata: {
-          endpointHost: preview.endpointHost,
-          rawValuesIncluded: false,
-          errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
-        },
-      });
+      if (!callFinished)
+        finishAICall(callId, {
+          status: 'failed',
+          metadata: {
+            endpointHost: preview.endpointHost,
+            rawValuesIncluded: false,
+            errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
+          },
+        });
       throw error;
     }
   });
@@ -610,19 +722,64 @@ export async function registerRoutes(
       (request.url.includes('/sources') ||
         request.url.includes('/quality') ||
         request.url.includes('/suggestions') ||
+        request.url.includes('/drift') ||
         request.url.includes('/artifacts/'))
     )
       throw fail(403, 'Raw-data access is required for this action.');
-    if (request.method === 'GET') return;
     const roles = permittedRoles(request.url, request.method);
     if (roles && !roles.includes(current.role))
       throw fail(403, `${current.role} cannot perform this action.`);
+    if (request.method === 'GET') return;
   });
 
   app.get('/api/v1/auth/session', async (request) => ({
     workspace: getWorkspaceSettings(),
     actor: actor(request),
   }));
+
+  await registerIntegrationRoutes(app, {
+    actor,
+    providerRevision: (record) => {
+      try {
+        const secret = providerSecret(record);
+        return secret ? providerConfigurationRevision(record, secret) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    verifiedProvider: () => {
+      for (const record of listAIProviderConfigs()) {
+        let secret: string | undefined;
+        try {
+          secret = providerSecret(record);
+        } catch {
+          continue;
+        }
+        if (!secret) continue;
+        const revision = providerConfigurationRevision(record, secret);
+        if (!providerRevisionIsVerified(record, secret)) continue;
+        const credentialStorage = getSessionProviderSecret(record.id)
+          ? ('session' as const)
+          : environmentProviderSecret(record.provider)
+            ? ('environment' as const)
+            : record.encryptedSecret
+              ? ('encrypted' as const)
+              : undefined;
+        if (!credentialStorage) continue;
+        return {
+          record,
+          config: providerConfig(record),
+          secret,
+          revision,
+          credentialStorage,
+        };
+      }
+      return undefined;
+    },
+    interpretIntent: executeIntentInterpretation,
+    interpretRule: executeRuleInterpretation,
+    runLocalVerification: localVerificationChecks,
+  });
   app.post('/api/v1/auth/logout', async (request, reply) => {
     const token = sessionTokenFromCookie(request.headers.cookie);
     if (token) deleteAuthSession(sessionTokenHash(token));
@@ -810,10 +967,20 @@ export async function registerRoutes(
   app.get('/api/v1/adapters/:adapterId', async (request) => {
     const result = getAdapter((request.params as { adapterId: string }).adapterId);
     if (!result) throw fail(404, 'Adapter not found.');
-    const target = result.target as { schema_json?: string } | null;
+    const rawDataAccess = actor(request).rawDataAccess;
+    const target = result.target
+      ? presentTargetForBrowser(
+          result.target as { schema_json?: string },
+          rawDataAccess,
+        )
+      : null;
     return {
       ...result,
-      sources: actor(request).rawDataAccess ? result.sources : result.sources.map(redactSourceRaw),
+      sources: result.sources.map((source) =>
+        presentSourceForBrowser(source, rawDataAccess),
+      ),
+      target,
+      draft: sanitizeContractForBrowser(result.draft, rawDataAccess),
       targetFields: target?.schema_json
         ? normalizeTarget('json_schema', JSON.parse(target.schema_json)).fields
         : [],
@@ -860,13 +1027,15 @@ export async function registerRoutes(
         mimeType: part.mimetype,
       });
       attachSourceToDraft(adapterId, artifact.id);
-      return reply.status(202).send(artifact);
+      return reply
+        .status(202)
+        .send(presentSourceForBrowser(artifact, actor(request).rawDataAccess));
     },
   );
   app.get('/api/v1/sources/:sourceId', async (request) => {
     const result = getSourceArtifact((request.params as { sourceId: string }).sourceId);
     if (!result) throw fail(404, 'Source artifact not found.');
-    return actor(request).rawDataAccess ? result : redactSourceRaw(result);
+    return presentSourceForBrowser(result, actor(request).rawDataAccess);
   });
   app.patch(
     '/api/v1/sources/:sourceId/fields/:fieldName',
@@ -900,7 +1069,7 @@ export async function registerRoutes(
         },
       );
       if (!result) throw fail(404, 'Source field not found.');
-      return result;
+      return presentSourceForBrowser(result, actor(request).rawDataAccess);
     },
   );
   app.get('/api/v1/security/status', async () => ({
@@ -958,9 +1127,12 @@ export async function registerRoutes(
         if (!body.endpoint || !body.customEndpointAcknowledged)
           throw fail(400, 'Custom endpoints require an exact URL and explicit acknowledgement.');
         try {
+          const endpoint = new URL(body.endpoint);
+          if (endpoint.search || endpoint.hash)
+            throw new Error('Provider endpoint query strings and fragments are not allowed.');
           await assertSafeCustomEndpoint(body.endpoint);
-        } catch (error) {
-          throw fail(400, error instanceof Error ? error.message : 'Provider endpoint is unsafe.');
+        } catch {
+          throw fail(400, 'Provider endpoint is invalid or unsafe.');
         }
       } else if (body.endpoint)
         throw fail(400, 'Custom endpoints are available only for OpenAI-compatible providers.');
@@ -1008,63 +1180,139 @@ export async function registerRoutes(
     if (!deleteAIProviderConfig(configId)) throw fail(404, 'Provider configuration not found.');
     return reply.status(204).send();
   });
-  app.post('/api/v1/ai/providers/:configId/test', async (request) => {
+  app.post('/api/v1/ai/providers/:configId/test-preview', async (request) => {
     const configId = (request.params as { configId: string }).configId;
     const record = getAIProviderConfig(configId);
     if (!record) throw fail(404, 'Provider configuration not found.');
     const secret = providerSecret(record);
     if (!secret) throw fail(409, 'Provider key is not configured.');
-    const callId = createAICall({
+    const call = providerTestCall(record);
+    const token = `${randomUUID()}${randomUUID()}`;
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const expiresAt = Date.now() + 120_000;
+    const currentActor = actor(request);
+    for (const [hash, confirmation] of externalConfirmations)
+      if (confirmation.expiresAt <= Date.now()) externalConfirmations.delete(hash);
+    externalConfirmations.set(tokenHash, {
+      actorId: currentActor.id,
       providerConfigId: record.id,
-      task: 'connection_test',
-      promptTemplateVersion: 'connection-v1',
-      contextFingerprint: 'sha256:no-project-data',
-      tokenEstimate: 48,
-      status: 'approved',
-      metadata: {
-        endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
-        fieldCount: 0,
-        excludedCount: 0,
-        rawValuesIncluded: false,
-      },
+      providerRevision: providerConfigurationRevision(record, secret),
+      callFingerprint: contractChecksum(call),
+      expiresAt,
     });
-    try {
-      const abortSignal = AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS);
-      const capabilities = await resolveCapabilities(providerConfig(record), secret, { signal: abortSignal });
-      const result = await executeConnectionTest({
-        config: providerConfig(record),
-        secret,
-        runtime: {
-          ...(capabilities.outputTokenLimit
-            ? { maxOutputTokens: capabilities.outputTokenLimit }
-            : {}),
-          abortSignal,
+    appendAudit(
+      'external_call.previewed',
+      'ai_provider_config',
+      record.id,
+      { callFingerprint: contractChecksum(call), expiresAt: new Date(expiresAt).toISOString() },
+      currentActor.id,
+    );
+    return externalCallPreviewSchema.parse({
+      ...call,
+      confirmationToken: token,
+      expiresAt: new Date(expiresAt).toISOString(),
+    });
+  });
+  app.post(
+    '/api/v1/ai/providers/:configId/test',
+    {
+      schema: {
+        body: {
+          ...objectBody,
+          required: ['confirmationToken'],
+          properties: { confirmationToken: { type: 'string', minLength: 1, maxLength: 200 } },
         },
-      });
-      finishAICall(callId, {
-        status: 'received',
+      },
+    },
+    async (request) => {
+      const configId = (request.params as { configId: string }).configId;
+      const record = getAIProviderConfig(configId);
+      if (!record) throw fail(404, 'Provider configuration not found.');
+      const confirmationToken = (request.body as { confirmationToken: string })
+        .confirmationToken;
+      const tokenHash = createHash('sha256').update(confirmationToken).digest('hex');
+      const confirmation = externalConfirmations.get(tokenHash);
+      externalConfirmations.delete(tokenHash);
+      const secret = providerSecret(record);
+      if (!secret) throw fail(409, 'Provider key is not configured.');
+      const call = providerTestCall(record);
+      if (
+        !confirmation ||
+        confirmation.expiresAt <= Date.now() ||
+        confirmation.actorId !== actor(request).id ||
+        confirmation.providerConfigId !== record.id ||
+        confirmation.providerRevision !== providerConfigurationRevision(record, secret) ||
+        confirmation.callFingerprint !== contractChecksum(call)
+      )
+        throw fail(
+          409,
+          'External-call confirmation is missing, expired, replayed, or no longer current.',
+        );
+      appendAudit(
+        'external_call.confirmed',
+        'ai_provider_config',
+        record.id,
+        { callFingerprint: contractChecksum(call) },
+        actor(request).id,
+      );
+      const callId = createAICall({
+        providerConfigId: record.id,
+        task: 'connection_test',
+        promptTemplateVersion: 'connection-v1',
+        contextFingerprint: 'sha256:no-project-data',
+        tokenEstimate: 48,
+        status: 'approved',
         metadata: {
           endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
           fieldCount: 0,
           excludedCount: 0,
           rawValuesIncluded: false,
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
         },
       });
-      return { ok: true };
-    } catch (error) {
-      finishAICall(callId, {
-        status: 'failed',
-        metadata: {
-          endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
-          rawValuesIncluded: false,
-          errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
-        },
-      });
-      throw expose(fail(502, providerConnectionFailure(error)));
-    }
-  });
+      try {
+        const abortSignal = AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS);
+        const capabilities = await resolveCapabilities(providerConfig(record), secret, {
+          signal: abortSignal,
+        });
+        const result = await executeConnectionTest({
+          config: providerConfig(record),
+          secret,
+          runtime: {
+            ...(capabilities.outputTokenLimit
+              ? { maxOutputTokens: capabilities.outputTokenLimit }
+              : {}),
+            abortSignal,
+          },
+        });
+        finishAICall(callId, {
+          status: 'received',
+          metadata: {
+            endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
+            fieldCount: 0,
+            excludedCount: 0,
+            rawValuesIncluded: false,
+            providerConfigUpdatedAt: record.updatedAt,
+            providerConfigRevision: providerConfigurationRevision(record, secret),
+            inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens,
+          },
+        });
+        return { ok: true };
+      } catch (error) {
+        finishAICall(callId, {
+          status: 'failed',
+          metadata: {
+            endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
+            rawValuesIncluded: false,
+            providerConfigUpdatedAt: record.updatedAt,
+            providerConfigRevision: providerConfigurationRevision(record, secret),
+            errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
+          },
+        });
+        throw expose(fail(502, providerConnectionFailure(error)));
+      }
+    },
+  );
   app.get('/api/v1/ai/calls', async () =>
     listAICalls().map((row) => ({
       ...row,
@@ -1102,7 +1350,12 @@ export async function registerRoutes(
     },
     async (request) => {
       const body = request.body as { mode: TargetMode; value: unknown };
-      return normalizeTarget(body.mode, body.value);
+      const normalized = normalizeTarget(body.mode, body.value);
+      const schema = sanitizeJsonSchemaForBrowser(
+        normalized.schema,
+        actor(request).rawDataAccess,
+      );
+      return importJsonSchema(schema);
     },
   );
   app.post(
@@ -1128,7 +1381,12 @@ export async function registerRoutes(
         schema: normalized.schema,
       });
       if (!saved) throw fail(404, 'Adapter not found.');
-      return reply.status(201).send({ target: saved, fields: normalized.fields });
+      const rawDataAccess = actor(request).rawDataAccess;
+      const schema = sanitizeJsonSchemaForBrowser(normalized.schema, rawDataAccess);
+      return reply.status(201).send({
+        target: presentTargetForBrowser(saved, rawDataAccess),
+        fields: importJsonSchema(schema).fields,
+      });
     },
   );
   app.post('/api/v1/adapters/:adapterId/suggestions/heuristic', async (request) => {
@@ -1175,6 +1433,82 @@ export async function registerRoutes(
       },
     },
   } as const;
+  app.get('/api/v1/integrations/:integrationId/build', async (request) => {
+    const integrationId = (request.params as { integrationId: string }).integrationId;
+    if (!getAdapter(integrationId)) throw fail(404, 'Integration not found.');
+    const task = latestIntegrationBuildTask(integrationId);
+    return { task: task ? publicAIAnalysisTask(task) : null };
+  });
+  app.post('/api/v1/integrations/:integrationId/build', async (request, reply) => {
+    const integrationId = (request.params as { integrationId: string }).integrationId;
+    const body = request.body as {
+      providerConfigId?: unknown;
+      previewFingerprint?: unknown;
+      excludedFields?: unknown;
+      excludedSamples?: unknown;
+    };
+    if (typeof body?.providerConfigId !== 'string' || !body.providerConfigId)
+      throw fail(400, 'Provider configuration is required.');
+    if (typeof body.previewFingerprint !== 'string' || !body.previewFingerprint)
+      throw fail(400, 'Approve the exact Privacy Preview before building.');
+    const excludedFields = Array.isArray(body.excludedFields)
+      ? body.excludedFields.filter((value): value is string => typeof value === 'string')
+      : undefined;
+    const excludedSamples =
+      body.excludedSamples && typeof body.excludedSamples === 'object'
+        ? (body.excludedSamples as Record<string, number[]>)
+        : undefined;
+    const workspace = getAdapter(integrationId);
+    if (!workspace) throw fail(404, 'Integration not found.');
+    const record = getAIProviderConfig(body.providerConfigId);
+    if (!record) throw fail(404, 'Provider configuration not found.');
+    const config = providerConfig(record);
+    if (!config.privacyAcknowledged)
+      throw fail(409, 'Provider privacy warning has not been acknowledged.');
+    const secret = providerSecret(record);
+    if (!secret || !providerRevisionIsVerified(record, secret))
+      throw fail(409, 'Verify this provider configuration before building an Integration.');
+    const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
+    const target = workspace.target as { schema_json?: string } | null;
+    if (!source?.profile || !target?.schema_json)
+      throw fail(409, 'A profiled source and destination contract are required before building.');
+    const preview = preparePrivacyPreview({
+      config,
+      sourceFields: (source.profile as { fields: ProfileFieldForAI[] }).fields,
+      targetFields: importJsonSchema(JSON.parse(target.schema_json)).fields,
+      ...(excludedFields ? { excludedFields } : {}),
+      ...(excludedSamples ? { excludedSamples } : {}),
+    });
+    if (preview.contextFingerprint !== body.previewFingerprint)
+      throw fail(409, 'Privacy Preview changed. Review and approve the current payload.');
+    const duplicate = findActiveAIAnalysisTask({
+      adapterId: integrationId,
+      providerConfigId: record.id,
+      previewFingerprint: preview.contextFingerprint,
+    });
+    if (
+      duplicate &&
+      duplicate.exclusions.integrationBuild &&
+      typeof duplicate.exclusions.integrationBuild === 'object'
+    )
+      return reply.status(202).send({ taskId: duplicate.id, duplicate: true });
+    const task = createAIAnalysisTask({
+      adapterId: integrationId,
+      providerConfigId: record.id,
+      previewFingerprint: preview.contextFingerprint,
+      exclusions: {
+        ...(excludedFields ? { excludedFields } : {}),
+        ...(excludedSamples ? { excludedSamples } : {}),
+        integrationBuild: {
+          expectedDraftChecksum: contractChecksum(workspace.draft),
+        },
+      },
+      traceId: request.id,
+      createdBy: actor(request).id,
+    });
+    analysisTasks.start(task.id);
+    return reply.status(202).send({ taskId: task.id, duplicate: false });
+  });
   app.post(
     '/api/v1/adapters/:adapterId/suggestions/ai/preview',
     aiRequestSchema,
@@ -1262,21 +1596,7 @@ export async function registerRoutes(
   app.get('/api/v1/ai/tasks/:taskId', async (request) => {
     const task = getAIAnalysisTask((request.params as { taskId: string }).taskId);
     if (!task) throw fail(404, 'AI analysis task not found.');
-    return {
-      id: task.id,
-      status: task.status,
-      stage: task.stage,
-      attemptCount: task.attemptCount,
-      retryAt: task.retryAt,
-      failure: task.failureCode
-        ? { code: task.failureCode, message: task.failureMessage ?? 'AI analysis failed.' }
-        : null,
-      result: task.status === 'completed' ? task.result : null,
-      traceId: task.traceId,
-      createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
-      completedAt: task.completedAt,
-    };
+    return { ...publicAIAnalysisTask(task), traceId: task.traceId };
   });
   app.post('/api/v1/ai/tasks/:taskId/cancel', async (request) => {
     const task = analysisTasks.cancel((request.params as { taskId: string }).taskId);
@@ -1580,9 +1900,17 @@ export async function registerRoutes(
         )
           throw fail(400, `A reason is required to ignore ${ignored.name}.`);
       }
-      const saved = saveMappingDraft(adapterId, body);
+      const current = contractForWorkspace(workspace);
+      assertExpectedDraftChecksum(request, current);
+      const saved = saveMappingDraft(adapterId, body, actor(request).id, {
+        activeDraftVersionId: workspace.adapter.activeDraftVersionId,
+        expectedDraftChecksum: contractChecksum(workspace.draft),
+      });
       if (!saved) throw fail(404, 'Adapter not found.');
-      return { draft: saved, savedAt: new Date().toISOString() };
+      return {
+        draft: sanitizeContractForBrowser(saved, actor(request).rawDataAccess),
+        savedAt: new Date().toISOString(),
+      };
     },
   );
 
@@ -1613,17 +1941,25 @@ export async function registerRoutes(
       targetFields.length && profile?.previewRows?.length
         ? analysePreview(current, profile.previewRows, targetFields, qualityConfig)
         : null;
+    const rawDataAccess = actor(request).rawDataAccess;
     return {
-      versions,
+      versions: versions.map((version) => ({
+        ...version,
+        contract: sanitizeContractForBrowser(version.contract, rawDataAccess),
+      })),
       review: {
         draftId: draftRecord?.id,
         draftChecksum: contractChecksum(current),
         changes,
         recommendation,
         approvals: draftRecord ? listContractApprovals(draftRecord.id) : [],
-        clarifications: draftRecord ? listClarifications(draftRecord.id) : [],
+        clarifications: draftRecord
+          ? listClarifications(draftRecord.id).map((clarification) =>
+              sanitizeClarificationForBrowser(clarification, rawDataAccess),
+            )
+          : [],
         quality: {
-          tests: qualityTests,
+          tests: sanitizeTestResultsForBrowser(qualityTests, rawDataAccess),
           blocking:
             qualityTests.some((item) => item.blocking && item.status !== 'passed') ||
             Boolean(qualityAnalysis?.blocking),
@@ -1645,12 +1981,14 @@ export async function registerRoutes(
     if (!record) throw fail(404, 'Contract draft not found.');
     const workspace = getAdapter(record.adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
+    assertActiveDraft(workspace, contractId);
+    const checksum = assertExpectedDraftChecksum(request, contractForWorkspace(workspace));
     if (!requestContractApproval(contractId, actor(request).id))
       throw fail(409, 'Only a mutable draft can enter review.');
     return {
       contractId,
       status: 'in_review',
-      checksum: contractChecksum(contractForWorkspace(workspace)),
+      checksum,
     };
   });
 
@@ -1676,6 +2014,8 @@ export async function registerRoutes(
         throw fail(404, 'Mutable contract draft not found.');
       const workspace = getAdapter(record.adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
+      assertActiveDraft(workspace, contractId);
+      const checksum = assertExpectedDraftChecksum(request, contractForWorkspace(workspace));
       if (body.decision === 'rejected' && !body.comment.trim())
         throw fail(400, 'A rejection reason is required.');
       const currentActor = actor(request);
@@ -1694,7 +2034,7 @@ export async function registerRoutes(
         actorRole: currentActor.role,
         decision: body.decision,
         comment: body.comment,
-        contractChecksum: contractChecksum(contractForWorkspace(workspace)),
+        contractChecksum: checksum,
         selfApproval,
       });
     },
@@ -1726,9 +2066,10 @@ export async function registerRoutes(
       if (!record || !['draft', 'in_review'].includes(record.status))
         throw fail(404, 'Mutable contract draft not found.');
       const workspace = getAdapter(record.adapterId);
-      if (!workspace || workspace.adapter.activeDraftVersionId !== contractId)
-        throw fail(409, 'Only the active draft can be published.');
+      if (!workspace) throw fail(404, 'Adapter not found.');
+      assertActiveDraft(workspace, contractId);
       const current = contractForWorkspace(workspace);
+      assertExpectedDraftChecksum(request, current);
       const versions = listContractVersions(record.adapterId);
       const latest = versions.find(
         (item) => item.id === workspace.adapter.latestPublishedVersionId,
@@ -1811,12 +2152,21 @@ export async function registerRoutes(
         semanticVersion: body.semanticVersion,
         contract: publishedContract as unknown as Record<string, unknown>,
         actorId: actor(request).id,
+        expectedDraftChecksum: contractChecksum(workspace.draft),
       });
       if (!result) throw fail(409, 'Contract publication raced with another change.');
+      const rawDataAccess = actor(request).rawDataAccess;
       return {
-        ...result,
+        published: {
+          ...result.published,
+          contract: sanitizeContractForBrowser(result.published.contract, rawDataAccess),
+        },
+        draft: {
+          ...result.draft,
+          contract: sanitizeContractForBrowser(result.draft.contract, rawDataAccess),
+        },
         recommendation,
-        tests,
+        tests: sanitizeTestResultsForBrowser(tests, rawDataAccess),
         selfApproved: approvals.some((item) => item.selfApproval),
       };
     },
@@ -1855,23 +2205,27 @@ export async function registerRoutes(
       };
       if (!['string', 'number', 'boolean'].includes(body.responseSchema.type ?? ''))
         throw fail(400, 'Clarification response type must be string, number, or boolean.');
+      const clarification = createClarification({
+        contractId,
+        ...(body.mappingRuleId ? { mappingRuleId: body.mappingRuleId } : {}),
+        question: body.question,
+        reason: body.reason,
+        responseSchema: body.responseSchema,
+        context: body.context,
+        sensitivity: body.sensitivity,
+        actorId: actor(request).id,
+      });
       return reply.status(201).send(
-        createClarification({
-          contractId,
-          ...(body.mappingRuleId ? { mappingRuleId: body.mappingRuleId } : {}),
-          question: body.question,
-          reason: body.reason,
-          responseSchema: body.responseSchema,
-          context: body.context,
-          sensitivity: body.sensitivity,
-          actorId: actor(request).id,
-        }),
+        sanitizeClarificationForBrowser(clarification, actor(request).rawDataAccess),
       );
     },
   );
 
   app.get('/api/v1/contracts/:contractId/clarifications', async (request) =>
-    listClarifications((request.params as { contractId: string }).contractId),
+    listClarifications((request.params as { contractId: string }).contractId).map(
+      (clarification) =>
+        sanitizeClarificationForBrowser(clarification, actor(request).rawDataAccess),
+    ),
   );
 
   app.get('/api/v1/contracts/:contractId/clarifications/export', async (request, reply) => {
@@ -1881,7 +2235,11 @@ export async function registerRoutes(
     if (!['html', 'markdown', 'json'].includes(format)) throw fail(400, 'Unknown packet format.');
     const record = getContractVersion(contractId);
     if (!record) throw fail(404, 'Contract not found.');
-    const items = clarificationItemsForPacket(listClarifications(contractId));
+    const items = clarificationItemsForPacket(
+      listClarifications(contractId).map((clarification) =>
+        sanitizeClarificationForBrowser(clarification, actor(request).rawDataAccess),
+      ),
+    );
     appendAudit(
       'clarification.exported',
       'contract_version',
@@ -1915,13 +2273,28 @@ export async function registerRoutes(
     async (request) => {
       const contractId = (request.params as { contractId: string }).contractId;
       const records = listClarifications(contractId);
+      const draft = getContractVersion(contractId);
+      if (!draft) throw fail(404, 'Contract draft not found.');
+      const expectedDecisionStateChecksum = contractChecksum({
+        draft: draft.contract,
+        clarifications: records.map((item) => ({
+          id: item.id,
+          status: item.status,
+          answeredAt: item.answeredAt,
+          answer: item.answer,
+        })),
+      });
       const answers = validateClarificationAnswers(
         clarificationItemsForPacket(records),
         request.body,
       );
-      const saved = saveClarificationAnswers(contractId, answers, actor(request).id);
+      const saved = saveClarificationAnswers(contractId, answers, actor(request).id, {
+        expectedDecisionStateChecksum,
+      });
       return {
-        clarifications: saved,
+        clarifications: saved.map((clarification) =>
+          sanitizeClarificationForBrowser(clarification, actor(request).rawDataAccess),
+        ),
         suggestions: answers.map((answer) => ({
           clarificationId: answer.id,
           answer: answer.answer,
@@ -1996,7 +2369,7 @@ export async function registerRoutes(
       }
       if (idempotencyKey) {
         const existing = getExecutionByIdempotencyKey(idempotencyKey);
-        if (existing) return reply.status(202).send(existing);
+        if (existing) return reply.status(202).send(presentExecutionForBrowser(existing));
       }
       if (!request.isMultipart()) throw fail(400, 'Expected a multipart execution input.');
       const part = await request.file();
@@ -2025,17 +2398,19 @@ export async function registerRoutes(
         unlinkSync(tempPath);
         throw fail(404, 'Contract version not found.');
       }
-      return reply.status(202).send(execution);
+      return reply.status(202).send(presentExecutionForBrowser(execution));
     },
   );
 
   app.get('/api/v1/executions', async (request) =>
-    listExecutions(Number((request.query as { limit?: string }).limit ?? 100)),
+    listExecutions(Number((request.query as { limit?: string }).limit ?? 100)).map(
+      presentExecutionForBrowser,
+    ),
   );
   app.get('/api/v1/executions/:executionId', async (request) => {
     const result = getExecution((request.params as { executionId: string }).executionId);
     if (!result) throw fail(404, 'Execution not found.');
-    return result;
+    return presentExecutionForBrowser(result);
   });
   app.post('/api/v1/executions/:executionId/cancel', async (request) => {
     const executionId = (request.params as { executionId: string }).executionId;
@@ -2089,7 +2464,7 @@ export async function registerRoutes(
         { sourceExecutionId: source.id, contractVersionId: body.contractVersionId },
         actor(request).id,
       );
-      return reply.status(202).send(execution);
+      return reply.status(202).send(presentExecutionForBrowser(execution));
     },
   );
   app.get('/api/v1/executions/:executionId/artifacts/:kind', async (request, reply) => {
@@ -2164,7 +2539,6 @@ export async function registerRoutes(
     );
     return reply.status(201).send({
       exportId,
-      directory,
       contractId,
       checksum: record.checksum,
       files: files.map((file) => file.path),
@@ -2173,7 +2547,12 @@ export async function registerRoutes(
 
   app.get('/api/v1/projects/:projectId/export', async (request, reply) => {
     const projectId = (request.params as { projectId: string }).projectId;
-    const bundle = exportProjectBundle(projectId);
+    const query = request.query as { includeProfileValues?: string | boolean };
+    const includeProfileValues =
+      query.includeProfileValues === true || query.includeProfileValues === 'true';
+    if (includeProfileValues && !actor(request).rawDataAccess)
+      throw fail(403, 'Raw-data access is required for value-bearing project exports.');
+    const bundle = exportProjectBundle(projectId, { includeProfileValues });
     if (!bundle) throw fail(404, 'Project not found.');
     return reply
       .type('application/json')

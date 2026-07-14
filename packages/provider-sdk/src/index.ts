@@ -167,7 +167,30 @@ export const aiResponseSchema = z
       )
       .max(100),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.id))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'id'],
+        message: `Duplicate AI proposal id "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.target))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'target'],
+        message: `Duplicate AI proposal target "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(
+      value.clarifications,
+      (clarification) => clarification.id,
+    ))
+      context.addIssue({
+        code: 'custom',
+        path: ['clarifications', duplicate.index, 'id'],
+        message: `Duplicate AI clarification id "${duplicate.value}".`,
+      });
+  });
 export type AIResponse = z.infer<typeof aiResponseSchema>;
 
 // Every provider receives the same bounded semantic recipe. The recursive
@@ -239,7 +262,30 @@ const mappingRecipeResponseSchema = z
       )
       .max(100),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.id))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'id'],
+        message: `Duplicate AI proposal id "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.target))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'target'],
+        message: `Duplicate AI proposal target "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(
+      value.clarifications,
+      (clarification) => clarification.id,
+    ))
+      context.addIssue({
+        code: 'custom',
+        path: ['clarifications', duplicate.index, 'id'],
+        message: `Duplicate AI clarification id "${duplicate.value}".`,
+      });
+  });
 type MappingRecipeResponse = z.infer<typeof mappingRecipeResponseSchema>;
 
 export async function resolveModelCapabilities(
@@ -415,30 +461,42 @@ export function validateAIResponse(
   return parsed;
 }
 
-export function combineAIWithDeterministic(
-  response: AIResponse,
-  deterministic: HeuristicSuggestion[],
-): Array<{
+export type CombinedMappingProposal = {
   id: string;
   target: string;
   sources: string[];
   transform: TransformNode;
-  status: 'suggested' | 'needs_clarification' | 'invalid';
-  reversible: 'partial';
-  lossy: false;
+  status: 'approved' | 'suggested' | 'needs_clarification' | 'invalid';
+  locked?: true;
+  reversible: 'full' | 'partial' | 'none';
+  lossy: boolean;
   suggestion: {
     mapping_type: 'direct' | 'transformed' | 'composite';
     deterministic_score: number;
-    model_score: number;
+    model_score?: number;
     combined_confidence: number;
     evidence: string[];
     assumptions: string[];
     risks: string[];
-    human_approval_required: true;
+    human_approval_required: boolean;
   };
-}> {
-  return response.proposals.map((proposal) => {
-    const baseline = deterministic.find((item) => item.target === proposal.target);
+};
+
+export function combineAIWithDeterministic(
+  response: AIResponse,
+  deterministic: HeuristicSuggestion[],
+): CombinedMappingProposal[] {
+  const providerByTarget = new Map(
+    response.proposals.map((proposal) => [proposal.target, proposal] as const),
+  );
+  const clarificationTargets = new Set(
+    response.clarifications.flatMap((clarification) => clarification.targets),
+  );
+
+  const combineProviderProposal = (
+    proposal: AIResponse['proposals'][number],
+    baseline: HeuristicSuggestion | undefined,
+  ): CombinedMappingProposal => {
     const deterministicScore = baseline?.deterministicScore ?? 0;
     const deterministicDisagrees =
       Boolean(baseline) &&
@@ -480,7 +538,55 @@ export function combineAIWithDeterministic(
         human_approval_required: true,
       },
     };
+  };
+
+  const combined: CombinedMappingProposal[] = deterministic.map((baseline) => {
+    const providerProposal = providerByTarget.get(baseline.target);
+    if (providerProposal) return combineProviderProposal(providerProposal, baseline);
+
+    const providerRequestedClarification = clarificationTargets.has(baseline.target);
+    const risks = [
+      ...baseline.risks,
+      ...(providerRequestedClarification
+        ? ['AI requested clarification for this target; human review is required.']
+        : []),
+    ];
+    const approved = baseline.autoApprovable && !providerRequestedClarification;
+    const status = approved
+      ? ('approved' as const)
+      : baseline.confidenceState === 'invalid'
+        ? ('invalid' as const)
+        : providerRequestedClarification ||
+            baseline.confidenceState === 'clarification' ||
+            baseline.confidenceState === 'unmapped'
+          ? ('needs_clarification' as const)
+          : ('suggested' as const);
+    return {
+      id: baseline.id,
+      target: baseline.target,
+      sources: baseline.sources,
+      transform: baseline.transform,
+      status,
+      ...(approved ? { locked: true as const } : {}),
+      reversible: baseline.reversible,
+      lossy: baseline.lossy,
+      suggestion: {
+        mapping_type: baseline.mappingType,
+        deterministic_score: baseline.deterministicScore,
+        combined_confidence: baseline.combinedConfidence,
+        evidence: baseline.evidence,
+        assumptions: baseline.assumptions,
+        risks,
+        human_approval_required: !approved,
+      },
+    };
   });
+
+  for (const proposal of response.proposals) {
+    if (!deterministic.some((baseline) => baseline.target === proposal.target))
+      combined.push(combineProviderProposal(proposal, undefined));
+  }
+  return combined;
 }
 
 export async function runMappingAI(input: {
@@ -737,9 +843,10 @@ export function materializeMappingRecipeResponse(
   sourceNames: Set<string>,
   targetNames: Set<string>,
 ): AIResponse {
-  const clarifications = [...response.clarifications];
+  const parsed = mappingRecipeResponseSchema.parse(response);
+  const clarifications = [...parsed.clarifications];
   return {
-    proposals: response.proposals.flatMap((proposal) => {
+    proposals: parsed.proposals.flatMap((proposal) => {
       try {
         const sources = proposal.sources.map((source) => source.field);
         if (!targetNames.has(proposal.target))
@@ -773,6 +880,20 @@ export function materializeMappingRecipeResponse(
     }),
     clarifications,
   };
+}
+
+function duplicates<T>(
+  items: T[],
+  valueOf: (item: T) => string,
+): Array<{ index: number; value: string }> {
+  const seen = new Set<string>();
+  const repeated: Array<{ index: number; value: string }> = [];
+  items.forEach((item, index) => {
+    const value = valueOf(item);
+    if (seen.has(value)) repeated.push({ index, value });
+    else seen.add(value);
+  });
+  return repeated;
 }
 
 function mappingRecipeTransform(

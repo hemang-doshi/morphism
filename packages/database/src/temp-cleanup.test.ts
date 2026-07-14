@@ -29,10 +29,12 @@ describe('runtime temp cleanup', () => {
     const orphan = join(temp, 'upload_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     const referenced = join(temp, 'execution_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
     const recent = join(temp, 'rerun_cccccccccccccccccccccccccccccccc.json');
+    const orphanExport = join(temp, 'export_dddddddd-dddd-dddd-dddd-dddddddddddd.zip');
     const unrelated = join(temp, 'user-notes.txt');
-    for (const path of [orphan, referenced, recent, unrelated]) writeFileSync(path, 'test');
+    for (const path of [orphan, referenced, recent, orphanExport, unrelated])
+      writeFileSync(path, 'test');
     const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    for (const path of [orphan, referenced, unrelated]) utimesSync(path, old, old);
+    for (const path of [orphan, referenced, orphanExport, unrelated]) utimesSync(path, old, old);
 
     const { sqlite } = openDatabase();
     sqlite
@@ -42,8 +44,9 @@ describe('runtime temp cleanup', () => {
       .run(JSON.stringify({ inputPath: referenced }));
     sqlite.close();
 
-    expect(cleanupExpiredRuntimeTempInputs()).toEqual({ removed: 1 });
+    expect(cleanupExpiredRuntimeTempInputs()).toEqual({ removed: 2 });
     expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(orphanExport)).toBe(false);
     expect(existsSync(referenced)).toBe(true);
     expect(existsSync(recent)).toBe(true);
     expect(existsSync(unrelated)).toBe(true);

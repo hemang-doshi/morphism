@@ -283,6 +283,23 @@ describe('deterministic quality pipeline', () => {
     });
   });
 
+  it('uses profile samples as automatic smoke input without fabricating a golden fixture', () => {
+    const results = runTestBench(contract, fields, config, [
+      { index: 0, kinds: ['representative'], values: valid as SampledRow['values'] },
+    ]);
+
+    expect(results.map((result) => result.id)).toEqual(
+      expect.arrayContaining([
+        'mapping_completeness',
+        'sampled_preview_deterministic',
+        'sampled_preview_validation',
+        'sampled_preview_reconciliation',
+      ]),
+    );
+    expect(results.some((result) => result.status === 'needs_expected')).toBe(false);
+    expect(results.every((result) => result.status === 'passed')).toBe(true);
+  });
+
   it('generates review-only deterministic edge cases from rules and transforms', () => {
     const suggestions = suggestEdgeCaseFixtures(contract, fields, valid);
     expect(suggestions.map((fixture) => fixture.name).join(' ')).toMatch(/missing/i);

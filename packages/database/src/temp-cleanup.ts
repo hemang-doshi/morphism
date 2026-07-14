@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 
 import { morphismHome, openDatabase } from './index.js';
 
-const runtimeInputPattern = /^(?:upload|execution|rerun)_[0-9a-f-]+(?:\.json)?$/i;
+const runtimeInputPattern =
+  /^(?:(?:upload|execution|rerun)_[0-9a-f-]+(?:\.json)?|export_[0-9a-f-]+\.zip)$/i;
 
 export function cleanupExpiredRuntimeTempInputs(
   maxAgeMs = 24 * 60 * 60 * 1000,

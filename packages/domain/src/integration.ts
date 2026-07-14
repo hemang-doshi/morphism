@@ -212,6 +212,12 @@ const consequenceSchema = z
 const affectedArtifactSchema = z
   .object({ kind: z.enum(['mapping', 'test', 'rule', 'code']), id: z.string().min(1) })
   .strict();
+const decisionAnswerSchema = z
+  .object({
+    type: z.enum(['string', 'number', 'boolean']),
+    enum: z.array(z.unknown()).max(100).optional(),
+  })
+  .strict();
 
 export const integrationDecisionSchema = z
   .object({
@@ -237,6 +243,7 @@ export const integrationDecisionSchema = z
     consequences: z.array(consequenceSchema),
     affectedArtifacts: z.array(affectedArtifactSchema),
     canPromoteToRule: z.boolean(),
+    answerSchema: decisionAnswerSchema.optional(),
   })
   .strict();
 export type IntegrationDecision = z.infer<typeof integrationDecisionSchema>;
@@ -298,15 +305,59 @@ export const integrationRuleSchema = z
   .strict();
 export type IntegrationRule = z.infer<typeof integrationRuleSchema>;
 
+export const verificationCheckSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    status: z.enum(['passed', 'failed', 'needs_expected']),
+    blocking: z.boolean(),
+    detail: z.string(),
+  })
+  .strict();
+export type VerificationCheck = z.infer<typeof verificationCheckSchema>;
+
+export const verificationSummarySchema = z
+  .object({
+    total: z.number().int().nonnegative(),
+    passed: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+    warnings: z.number().int().nonnegative(),
+    checks: z.array(verificationCheckSchema),
+  })
+  .strict()
+  .superRefine((summary, context) => {
+    if (summary.total !== summary.checks.length) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Verification total must match the number of checks.',
+        path: ['total'],
+      });
+    }
+    for (const [key, status] of [
+      ['passed', 'passed'],
+      ['failed', 'failed'],
+      ['warnings', 'needs_expected'],
+    ] as const) {
+      if (summary[key] !== summary.checks.filter((check) => check.status === status).length) {
+        context.addIssue({
+          code: 'custom',
+          message: `Verification ${key} count must match its checks.`,
+          path: [key],
+        });
+      }
+    }
+  });
+export type VerificationSummary = z.infer<typeof verificationSummarySchema>;
+
 export const verificationRunSchema = z
   .object({
     id: z.string().min(1),
     integrationId: z.string().min(1),
-    contractChecksum: z.string().min(1),
+    contractChecksum: z.string().regex(/^sha256:[a-f0-9]{64}$/),
     kind: z.enum(['local', 'live']),
     environment: z.enum(['development', 'staging', 'production']).nullable(),
     status: z.enum(['queued', 'running', 'passed', 'failed', 'cancelled']),
-    summary: z.record(z.string(), z.unknown()),
+    summary: verificationSummarySchema,
     createdAt: z.string().min(1),
     completedAt: z.string().nullable(),
   })

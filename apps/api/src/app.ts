@@ -4,12 +4,27 @@ import swagger from '@fastify/swagger';
 import Fastify from 'fastify';
 
 import {
+  cleanupExpiredRuntimeTempInputs,
+  cleanupIntegrationDeletionQuarantine,
   failUnfinishedAIAnalysisTasksOnRestart,
   migrateDatabase,
   openDatabase,
 } from '@morphism/database';
 import { API_VERSION, type HealthStatus } from '@morphism/domain';
 import { registerRoutes, type RouteDependencies } from './routes.js';
+import { testProviderTransportDependencies } from './test-provider-transport.js';
+
+function configuredUIOrigins(): string[] {
+  const configured = process.env.MORPHISM_UI_ORIGINS?.split(',')
+    .map((value) => value.trim())
+    .filter(Boolean) ?? ['http://localhost:3000', 'http://127.0.0.1:3000'];
+  return configured.map((value) => {
+    const parsed = new URL(value);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== value)
+      throw new Error(`Invalid MORPHISM_UI_ORIGINS entry: ${value}`);
+    return parsed.origin;
+  });
+}
 
 export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
   // The API may be restarted by the dev watcher after database code changes,
@@ -18,6 +33,8 @@ export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
   // Session-only BYOK credentials cannot survive a process restart. Make any
   // interrupted task explicit instead of leaving it apparently in progress.
   failUnfinishedAIAnalysisTasksOnRestart();
+  cleanupExpiredRuntimeTempInputs();
+  cleanupIntegrationDeletionQuarantine();
   const app = Fastify({
     logger: {
       level: process.env.LOG_LEVEL ?? 'info',
@@ -25,11 +42,20 @@ export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
     },
     genReqId: () => `trc_${crypto.randomUUID().replaceAll('-', '')}`,
   });
+  const uiOrigins = configuredUIOrigins();
 
   await app.register(cors, {
-    origin: [/^http:\/\/(localhost|127\.0\.0\.1):3000$/],
+    origin: uiOrigins,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     credentials: true,
+  });
+  app.addHook('onRequest', async (request) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
+    const origin = request.headers.origin;
+    if (origin && !uiOrigins.includes(origin))
+      throw Object.assign(new Error('Browser mutation origin is not allowed.'), {
+        statusCode: 403,
+      });
   });
   await app.register(multipart, {
     limits: { fileSize: 100 * 1024 * 1024, files: 1, fields: 4, parts: 5, headerPairs: 100 },
@@ -77,7 +103,10 @@ export async function buildApp(dependencies: Partial<RouteDependencies> = {}) {
   );
 
   app.get(`/api/${API_VERSION}/openapi.json`, async () => app.swagger());
-  await registerRoutes(app, dependencies);
+  await registerRoutes(app, {
+    ...(testProviderTransportDependencies(process.env) ?? {}),
+    ...dependencies,
+  });
 
   app.setErrorHandler((error, request, reply) => {
     request.log.error({ err: error, traceId: request.id }, 'request failed');

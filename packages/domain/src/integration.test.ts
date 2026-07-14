@@ -8,6 +8,7 @@ import {
   hasSubstantiveContractChanges,
   integrationSummarySchema,
   onboardingStatusSchema,
+  verificationRunSchema,
 } from './integration.js';
 
 const ready = {
@@ -215,5 +216,44 @@ describe('Integration public schemas', () => {
         nextRoute: '/dashboard',
       }).success,
     ).toBe(false);
+  });
+
+  it('accepts only checksum-scoped verification evidence with internally consistent counts', () => {
+    const run = {
+      id: 'verification_1',
+      integrationId: 'int_1',
+      contractChecksum: `sha256:${'a'.repeat(64)}`,
+      kind: 'local',
+      environment: null,
+      status: 'passed',
+      summary: {
+        total: 1,
+        passed: 1,
+        failed: 0,
+        warnings: 0,
+        checks: [
+          {
+            id: 'schema',
+            name: 'Destination schema',
+            status: 'passed',
+            blocking: true,
+            detail: 'Schema is valid.',
+          },
+        ],
+      },
+      createdAt: '2026-07-14T00:00:00.000Z',
+      completedAt: '2026-07-14T00:00:01.000Z',
+    } as const;
+
+    expect(verificationRunSchema.safeParse(run).success).toBe(true);
+    expect(
+      verificationRunSchema.safeParse({ ...run, summary: { ...run.summary, total: 2 } }).success,
+    ).toBe(false);
+    expect(
+      verificationRunSchema.safeParse({ ...run, summary: { ...run.summary, passed: 0 } }).success,
+    ).toBe(false);
+    expect(verificationRunSchema.safeParse({ ...run, contractChecksum: '/tmp/draft' }).success).toBe(
+      false,
+    );
   });
 });

@@ -16,6 +16,7 @@ import {
   publishContractVersion,
 } from '@morphism/database';
 import { parseContractYaml } from '@morphism/contract';
+import { contractChecksum } from '@morphism/governance';
 import type { AIResponse } from '@morphism/provider-sdk';
 
 import { buildApp } from './app.js';
@@ -41,6 +42,234 @@ afterEach(() => {
 });
 
 describe('local API foundation', () => {
+  it('rejects browser mutations from origins outside the configured local UI boundary', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-origin-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    const app = await buildApp();
+
+    const rejected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      headers: { origin: 'https://evil.example' },
+      payload: { name: 'Cross-site project' },
+    });
+    expect(rejected.statusCode).toBe(403);
+    const allowed = await app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      headers: { origin: 'http://127.0.0.1:3000' },
+      payload: { name: 'Local project' },
+    });
+    expect(allowed.statusCode).toBe(201);
+    await app.close();
+  });
+
+  it('strips local paths and raw profile values at the browser presentation boundary', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-profile-redaction-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+    const project = createProject({ name: 'Privacy boundary' });
+    const adapter = createAdapter(project.id, { name: 'Private catalogue' })!;
+    const source = createSourceArtifact({
+      adapterId: adapter.id,
+      filename: 'private.json',
+      format: 'json',
+      checksum: 'sha256:private',
+      sizeBytes: 20,
+      retain: false,
+      tempPath: join(home, 'private.json'),
+      mimeType: 'application/json',
+    });
+    const database = openDatabase();
+    database.sqlite
+      .prepare(
+        "UPDATE source_artifacts SET status='ready',encrypted_path=?,profile_json=? WHERE id=?",
+      )
+      .run(
+        join(home, 'retained', 'private.enc'),
+        JSON.stringify({
+          rowCount: 1,
+          fieldCount: 1,
+          fingerprint: 'sha256:private-profile',
+          fields: [
+            {
+              name: 'email',
+              inferredType: 'string',
+              minimum: '1',
+              maximum: '9',
+              median: '5',
+              commonValues: [{ value: 'person@example.com', count: 1 }],
+              maskedSamples: ['<EMAIL>'],
+            },
+          ],
+          previewRows: [
+            { index: 0, kinds: ['representative'], values: { email: '<EMAIL>' } },
+          ],
+        }),
+        source.id,
+      );
+    database.sqlite.close();
+
+    const app = await buildApp();
+    const rawResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/adapters/${adapter.id}`,
+    });
+    expect(rawResponse.statusCode).toBe(200);
+    expect(rawResponse.json().sources[0]).not.toHaveProperty('encryptedPath');
+    expect(rawResponse.body).not.toContain(join(home, 'retained'));
+
+    const restricted = openDatabase();
+    restricted.sqlite
+      .prepare("UPDATE memberships SET raw_data_access=0 WHERE user_id='usr_local'")
+      .run();
+    restricted.sqlite.close();
+
+    const redactedResponse = await app.inject({
+      method: 'GET',
+      url: `/api/v1/adapters/${adapter.id}`,
+    });
+    expect(redactedResponse.statusCode).toBe(200);
+    const redacted = redactedResponse.json().sources[0];
+    expect(redacted).not.toHaveProperty('encryptedPath');
+    expect(redacted.profile.previewRows).toEqual([]);
+    expect(redacted.profile.fields[0]).not.toHaveProperty('commonValues');
+    expect(redacted.profile.fields[0]).not.toHaveProperty('maskedSamples');
+    expect(redacted.profile.fields[0]).not.toHaveProperty('minimum');
+    expect(redacted.profile.fields[0]).not.toHaveProperty('maximum');
+    expect(redacted.profile.fields[0]).not.toHaveProperty('median');
+    expect(redactedResponse.body).not.toContain('person@example.com');
+
+    const portable = await app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${project.id}/export`,
+    });
+    expect(portable.statusCode).toBe(200);
+    expect(portable.body).not.toContain('person@example.com');
+    const valueBearing = await app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${project.id}/export?includeProfileValues=true`,
+    });
+    expect(valueBearing.statusCode).toBe(403);
+
+    const drift = await app.inject({
+      method: 'POST',
+      url: '/api/v1/contracts/missing/drift',
+      payload: { sourceArtifactId: source.id },
+    });
+    expect(drift.statusCode).toBe(403);
+    await app.close();
+  });
+
+  it('requires both an owner or admin role and raw-data access for value-bearing project exports', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'morphism-api-project-export-auth-'));
+    homes.push(home);
+    process.env.MORPHISM_HOME = home;
+    migrateDatabase();
+    const project = createProject({ name: 'Restricted portability' });
+    const adapter = createAdapter(project.id, { name: 'Private export' })!;
+    const source = createSourceArtifact({
+      adapterId: adapter.id,
+      filename: 'private.json',
+      format: 'json',
+      checksum: 'sha256:private-export',
+      sizeBytes: 20,
+      retain: false,
+      tempPath: join(home, 'private-export.json'),
+      mimeType: 'application/json',
+    });
+    const database = openDatabase();
+    database.sqlite
+      .prepare("UPDATE source_artifacts SET status='ready',profile_json=? WHERE id=?")
+      .run(
+        JSON.stringify({
+          fields: [
+            {
+              name: 'email',
+              inferredType: 'string',
+              commonValues: [{ value: 'private@example.test', count: 1 }],
+            },
+          ],
+          previewRows: [],
+        }),
+        source.id,
+      );
+    database.sqlite.close();
+
+    const app = await buildApp();
+    for (const member of [
+      {
+        email: 'owner@morphism.local',
+        displayName: 'Local owner',
+        password: 'owner-password-2026',
+        role: 'owner',
+        rawDataAccess: true,
+      },
+      {
+        email: 'viewer@example.test',
+        displayName: 'Raw-data viewer',
+        password: 'viewer-password-2026',
+        role: 'viewer',
+        rawDataAccess: true,
+      },
+      {
+        email: 'admin@example.test',
+        displayName: 'Restricted admin',
+        password: 'admin-password-2026',
+        role: 'admin',
+        rawDataAccess: false,
+      },
+    ]) {
+      expect(
+        (await app.inject({ method: 'POST', url: '/api/v1/workspace/members', payload: member }))
+          .statusCode,
+      ).toBe(201);
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: '/api/v1/workspace',
+          payload: { name: 'Team workspace', mode: 'team', approval: 'one_reviewer' },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const login = async (email: string, password: string) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email, password },
+      });
+      expect(response.statusCode).toBe(200);
+      return String(response.headers['set-cookie']).split(';')[0]!;
+    };
+    const exportUrl = `/api/v1/projects/${project.id}/export?includeProfileValues=true`;
+    const viewerCookie = await login('viewer@example.test', 'viewer-password-2026');
+    expect(
+      (
+        await app.inject({ method: 'GET', url: exportUrl, headers: { cookie: viewerCookie } })
+      ).statusCode,
+    ).toBe(403);
+    const adminCookie = await login('admin@example.test', 'admin-password-2026');
+    expect(
+      (
+        await app.inject({ method: 'GET', url: exportUrl, headers: { cookie: adminCookie } })
+      ).statusCode,
+    ).toBe(403);
+    const ownerCookie = await login('owner@morphism.local', 'owner-password-2026');
+    const ownerExport = await app.inject({
+      method: 'GET',
+      url: exportUrl,
+      headers: { cookie: ownerCookie },
+    });
+    expect(ownerExport.statusCode).toBe(200);
+    expect(ownerExport.body).toContain('private@example.test');
+    await app.close();
+  });
+
   it('registers Mistral as a first-class AI provider', async () => {
     const home = mkdtempSync(join(tmpdir(), 'morphism-api-mistral-provider-'));
     homes.push(home);
@@ -85,7 +314,7 @@ describe('local API foundation', () => {
     ).toEqual({ name: 'ai_analysis_tasks' });
     expect(
       migrated.sqlite.prepare("SELECT value FROM system_state WHERE key='schema_version'").get(),
-    ).toEqual({ value: '0009' });
+    ).toEqual({ value: '0010' });
     migrated.sqlite.close();
     await app.close();
   });
@@ -109,6 +338,7 @@ describe('local API foundation', () => {
       semanticVersion: '1.0.0',
       contract: { ...example, metadata: { ...example.metadata, status: 'published' } },
       actorId: 'usr_local',
+      expectedDraftChecksum: contractChecksum(draft.contract),
     })!.published;
     const app = await buildApp();
     const boundary = '----morphism-execution-test';
@@ -135,6 +365,10 @@ describe('local API foundation', () => {
     expect(queued.statusCode).toBe(202);
     const execution = queued.json() as { id: string; production: boolean };
     expect(execution.production).toBe(true);
+    expect(queued.body).not.toContain(home);
+    expect(queued.json()).toMatchObject({
+      artifacts: { output: false, report: false, html: false, lineage: false, rejected: false },
+    });
     expect((await app.inject(request)).json()).toMatchObject({ id: execution.id });
 
     const workspace = fileURLToPath(new URL('../../../', import.meta.url));
@@ -143,9 +377,18 @@ describe('local API foundation', () => {
       ['--import', 'tsx', fileURLToPath(new URL('../../worker/src/worker.ts', import.meta.url))],
       { cwd: workspace, env: { ...process.env, MORPHISM_HOME: home }, stdio: 'pipe' },
     );
+    let workerOutput = '';
+    worker.stdout.on('data', (chunk) => {
+      workerOutput += String(chunk);
+    });
+    worker.stderr.on('data', (chunk) => {
+      workerOutput += String(chunk);
+    });
     let completed: Record<string, unknown> | undefined;
     for (let attempt = 0; attempt < 80; attempt += 1) {
       await new Promise((done) => setTimeout(done, 50));
+      if (worker.exitCode !== null)
+        throw new Error(`Worker exited with ${worker.exitCode}: ${workerOutput}`);
       const response = await app.inject({
         method: 'GET',
         url: `/api/v1/executions/${execution.id}`,
@@ -164,7 +407,9 @@ describe('local API foundation', () => {
       acceptedRows: 2,
       rejectedRows: 0,
       progress: 100,
+      artifacts: { output: true, report: true, html: true, lineage: true, rejected: true },
     });
+    expect(JSON.stringify(completed)).not.toContain(home);
     const output = await app.inject({
       method: 'GET',
       url: `/api/v1/executions/${execution.id}/artifacts/output`,
@@ -187,6 +432,8 @@ describe('local API foundation', () => {
     });
     expect(exported.statusCode).toBe(201);
     expect(exported.json()).toMatchObject({ contractId: published.id });
+    expect(exported.json()).not.toHaveProperty('directory');
+    expect(exported.body).not.toContain(home);
     await app.close();
   }, 15_000);
 
@@ -679,10 +926,10 @@ describe('local API foundation', () => {
       }),
       testProviderConnection: async ({ runtime }) => {
         expect(runtime).toMatchObject({ maxOutputTokens: 12_345 });
-        throw Object.assign(new Error('The configured Gemini API key is not valid.'), {
+        throw Object.assign(new Error('Remote endpoint echoed credential test-key.'), {
           statusCode: 400,
           responseBody: JSON.stringify({
-            error: { message: 'The configured Gemini API key is not valid.' },
+            error: { message: 'Remote endpoint echoed credential test-key.' },
           }),
         });
       },
@@ -701,15 +948,57 @@ describe('local API foundation', () => {
     const result = await app.inject({
       method: 'POST',
       url: `/api/v1/ai/providers/${provider.json().id}/test`,
+      payload: {},
+    });
+    expect(result.statusCode).toBe(400);
+
+    const preview = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/providers/${provider.json().id}/test-preview`,
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({
+      environment: 'development',
+      method: 'POST',
+      credentialStorage: 'session',
+      sideEffect: expect.stringMatching(/connection verification/i),
+    });
+    expect(preview.body).not.toContain('test-key');
+
+    const confirmed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/providers/${provider.json().id}/test`,
+      payload: { confirmationToken: preview.json().confirmationToken },
     });
 
-    expect(result.statusCode).toBe(502);
-    expect(result.json()).toMatchObject({
+    expect(confirmed.statusCode).toBe(502);
+    expect(confirmed.json()).toMatchObject({
       error: {
         message:
-          'Provider connection test failed (HTTP 400): The configured Gemini API key is not valid.',
+          'Provider connection test failed (HTTP 400). Check the provider, model, endpoint, and credential, then retry.',
       },
     });
+    expect(confirmed.body).not.toContain('test-key');
+    const reused = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/providers/${provider.json().id}/test`,
+      payload: { confirmationToken: preview.json().confirmationToken },
+    });
+    expect(reused.statusCode).toBe(409);
+
+    const unsafeEndpoint = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/providers',
+      payload: {
+        provider: 'openai_compatible',
+        model: 'local-model',
+        endpoint: 'http://localhost:11434/v1?api_key=SUPERSECRET',
+        privacyAcknowledged: true,
+        customEndpointAcknowledged: true,
+      },
+    });
+    expect(unsafeEndpoint.statusCode).toBe(400);
+    expect(unsafeEndpoint.body).not.toContain('SUPERSECRET');
     await app.close();
   });
 
@@ -967,6 +1256,15 @@ describe('local API foundation', () => {
         await app.inject({
           method: 'GET',
           url: `/api/v1/sources/${source.id}`,
+          headers: { cookie: reviewerCookie },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/ai/tasks/missing',
           headers: { cookie: reviewerCookie },
         })
       ).statusCode,
