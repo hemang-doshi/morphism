@@ -14,7 +14,7 @@ Access date: 2026-07-14. This register distinguishes primary-source observations
 | Aceternity UI | [Component index](https://ui.aceternity.com/components) and [license](https://ui.aceternity.com/licence) | Candidate availability and redistribution/use constraints | No direct source adoption for this revamp | Reject candidates |
 | 21st.dev | [Terms](https://21st.dev/terms) | Marketplace terms and lack of one uniform component-level reuse guarantee | Per-author source/license would require separate verification | Research only; reject direct copy |
 | TanStack Query | [React overview](https://tanstack.com/query/latest/docs/framework/react/overview) | Server-state ownership, cancellation/retry/query behavior entry point | Runtime dependency | Adopt for product server state |
-| Playwright | [Projects](https://playwright.dev/docs/test-projects), [web server](https://playwright.dev/docs/test-webserver), and [accessibility testing](https://playwright.dev/docs/accessibility-testing) | Project matrices, owned server lifecycle, screenshots, and axe integration | Development dependency | Adopt; evidence pending |
+| Playwright | [Projects](https://playwright.dev/docs/test-projects), [web server](https://playwright.dev/docs/test-webserver), and [accessibility testing](https://playwright.dev/docs/accessibility-testing) | Project matrices, owned server lifecycle, screenshots, and axe integration | Development dependency | Adopt; visual, accessibility, and responsive evidence recorded |
 
 Playwright 1.61 documentation was resolved through Context7 as `/microsoft/playwright/v1.61.0` before the configuration remediation. Package versions in the ledger are read from the worktree manifest/lockfile; they are not inferred from documentation pages.
 
@@ -33,5 +33,7 @@ Playwright 1.61 documentation was resolved through Context7 as `/microsoft/playw
 
 - Public documentation describes capabilities and interaction semantics, not every visual detail of a current authenticated product UI.
 - No competitor screenshot is bundled or treated as a Morphism design asset.
-- The design lab uses canonical Morphism content, not copied product copy or layouts.
-- Baseline/final Morphism screenshots are pending and listed in `evidence-index.md`.
+- The removed design lab used canonical Morphism content, not copied product copy or layouts; its scored decision record remains in `visual-direction-decision.md`.
+- The historical pre-revamp interface was not captured and has not been reconstructed; before/after IA claims rely on the retained repository and route audits.
+- Final Morphism visual and accessibility evidence is indexed in `evidence-index.md`: 114 approved snapshots passed a deterministic rerun and accessibility passed 38/38. The separate responsive matrix passed 30/30.
+- The in-process provider transport is a test-only fixture. It is not a production provider, connector, live-call, or GitHub capability, and no external success may be inferred from its results.

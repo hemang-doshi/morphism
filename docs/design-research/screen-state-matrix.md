@@ -63,9 +63,9 @@ Every route must implement the applicable states below before its legacy predece
 
 ## Verification fixtures
 
-Browser tests will use deterministic seeded data and an in-process provider transport available only in test configuration once that transport is implemented. A staging/production confirmation component may be rendered against a test-only capability fixture; production code must never report that a connector, live call, GitHub pull request, provider verification, or test run succeeded unless the backing operation did.
+Browser tests use deterministic seeded data and an implemented in-process provider transport that is available only under test configuration. A staging/production confirmation component may be rendered against a test-only capability fixture; neither fixture is a production provider or connector, and neither can enable an external call or GitHub delivery.
 
-The provider transport described above is a required future fixture, not a current capability. Its safety boundary is recorded in `test-fixture-contract.md`; related browser journeys remain pending.
+The fixture boundary is recorded in `test-fixture-contract.md`. Production code must never report that a connector, live call, GitHub pull request, provider verification, or test run succeeded unless the backing production operation did. The visual matrix passed 114/114 snapshots with a deterministic rerun, accessibility passed 38/38 with zero serious/critical axe violations and no console/page/hydration errors, and responsive behavior passed 30/30; these results do not substitute for the separate complete end-to-end release gate.
 
 ## Canonical state-coverage index
 

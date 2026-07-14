@@ -1,6 +1,61 @@
 # Requirement traceability
 
-This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md`. The PRD remains authoritative. Detailed one-row-per-requirement coverage is populated as each owning milestone begins, so a requirement is never marked implemented on architectural intent alone.
+This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md` and the executable UI revamp specification in [`MORPHISM_SOL_ULTRA_UI_REVAMP_MASTER_SPEC.md`](MORPHISM_SOL_ULTRA_UI_REVAMP_HANDOFF/MORPHISM_SOL_ULTRA_UI_REVAMP_MASTER_SPEC.md). The revamp specification and approved brand pack override interface vocabulary and information architecture; the original PRD and repository remain authoritative for compiler, execution, versioning, privacy, and data-integrity behavior. A row is not marked verified on architectural intent alone.
+
+## Production UI/UX revamp traceability
+
+| Revamp requirement | Implementation evidence | Verification evidence | Status |
+|---|---|---|---|
+| Canonical research, component gate, design lab, selected direction | `docs/design-research/*`; selected Morphism Precision Compiler scorecard; rejected lab code removed | Source register, component ledger, route parity ledger, screen-state matrix, final evidence report | Verified |
+| Public Integration identity without destructive model rename | `@morphism/domain` Integration schemas; Integration service/routes; `integrationId === adapter.id`; default Collection in `system_state` | Domain/API/database tests; final `pnpm check` | Verified |
+| Primary IA: Integrations, Connections, Activity, Settings | Workspace route group, product shell, primary navigation, Integration-local navigation | Shell interaction tests, screen catalog, full browser matrix and final navigation smoke | Verified |
+| First-use mandatory verified BYOK onboarding | Provider revision fingerprint, fixed call preview/confirmation, onboarding status/next route, onboarding UI | Provider/API/component tests; full browser matrix and final real-API smoke | Verified |
+| Recoverable intent → confirm → source → destination → optional context/rules → build | `integration_creation_drafts`; creation route group; real source/target APIs; persistent AI task build | Creation/component/API tests and full browser matrix | Verified |
+| Honest acquisition capability registry | Active file/pasted JSON/JSON Schema/sample/visual paths; unavailable OpenAPI/Postman/docs/database/live API disclosures | Capability model tests and Connections screen | Implemented |
+| Exception-first workspace and checksum-safe decisions | Integration decision presenter; queue/inspector; mapping/clarification write-through; conflict response retains attempted resolution | Decision unit/component/API tests including sanitized success/conflict; browser matrix | Verified |
+| Optional synchronized Canvas | Canvas view model from Integration/decision state; dynamic React Flow; non-editable nodes; complete semantic table | Canvas model/component tests; bundle gate and 500×500 performance fixture | Verified |
+| Automatic safe deterministic tests | Local verification service/run table; build and consequential mutations persist checksum-bound runs; GET is read-only | API/component tests and full browser matrix | Verified |
+| Context & Rules | External-call preview; strict rule interpretation; known source/target checks; revisions, archive/delete policy, immutable snapshots | Rule façade/database/component tests and full browser matrix | Verified |
+| Immutable versions and existing approval policy | Integration façade redirects to existing checksum/role/test/semantic-version publication services | Governance/API/version component tests and full browser matrix | Verified |
+| Real browser package download | Compiler-backed manifest, safe relative paths, streaming ZIP, checksum header, audit event, temp cleanup | Export API/component tests and full browser matrix | Verified |
+| No fabricated GitHub/live connector state | Capability registry hard-codes GitHub/live false; Connections and Export omit fake actions; test-only fixture is environment-gated | Capability and browser fixture tests | Implemented |
+| Activity and execution detail consolidation | Aggregate execution/audit/verification/AI metadata; technical disclosure; retained lifecycle/artifact operations | Activity/execution component tests and browser matrix | Verified |
+| Settings consolidation | Provider management, Privacy/history, theme/density, workspace policy, roles/raw permission, portability/support | Settings component coverage and full browser matrix | Verified |
+| Additive migration `0010` | Five Integration tables; adapter backfill; retained legacy tables; foreign keys; idempotent migration | Real `0009`-shape upgrade/idempotency/FK tests; final `pnpm check` | Verified |
+| Privacy presenter prerequisite | Masked sensitive common values; source/target/contract/clarification/test/execution presenters; sanitized default exports; raw permission gates | Privacy/authorization/API tests; security diff scan remediation | Focused coverage passed; final scan contract pending |
+| Safe draft-only deletion and startup cleanup | Published/execution/active-task blockers; tombstone quarantine/rollback/reconciliation; runtime-owned expired temp cleanup | Database cleanup/deletion tests; final `pnpm check` | Verified |
+| Theme, density, accessibility and motion foundation | Pre-paint preference bootstrap, semantic tokens, owned Radix wrappers, skip link, mobile sheet, `LazyMotion`, reduced-motion config | UI 192/192; axe 38/38; responsive 30/30; visual 114/114 | Verified |
+| Legacy deep-link parity | Redirects for dashboard/project/adapter mapping-quality-review/setup-source/execution/audit; compatibility aliases for privacy/team | Full browser matrix and final navigation smoke | Verified for implemented compatibility behavior; route-alias limitations documented below |
+| Full release and performance gates | Root gates plus Playwright UI/E2E/a11y/visual projects and production audit | Final `pnpm check`; UI 192/192; E2E 214/214; axe 38/38; responsive 30/30; visual 114/114; performance 3/3; audit clean; bundle measured | Verified except pending security contract and PR handoff |
+
+### Retained capability mapping
+
+| Existing capability | Revamped surface | Compatibility decision |
+|---|---|---|
+| Project lifecycle and portability | Integration Collection filter; Settings → Portability | Tables/routes retained; default Integration Collection is internal |
+| Adapter active draft | Integration façade/workspace | ID preserved; no destructive database rename |
+| Five source formats and profiling | Creation → Source | Existing multipart worker pipeline reused |
+| JSON Schema, representative JSON, visual builder | Creation → Destination | Existing normalization/save services reused |
+| Matcher, mappings, mapping memory | Build, Decisions, optional Canvas | Contract mapping state stays authoritative; safe direct deterministic mappings may auto-approve, while semantic/AI proposals require review |
+| Privacy Preview and persistent AI task | Build and Activity | Exact fingerprint, no automatic mutation retry, metadata-only provenance |
+| Quality pipeline, fixtures, reconciliation | Tests and Context & Rules | Existing deterministic pipeline and publication gates retained |
+| Clarifications and offline packets | Decisions plus retained legacy API | Typed answers write through; offline export/import remains available |
+| Version diff, approvals, publication, drift | Versions | Existing governance services remain authoritative |
+| Execution jobs/artifacts | Activity and execution detail | Cancel/rerun/download/delete/expiry retained; never called live verification |
+| Compiler and generated adapter export | Export | Browser-safe ZIP added; legacy loopback and CLI paths retained |
+| Hash-chained audit | Activity technical disclosure | Existing audit chain and JSON/CSV export retained |
+| Roles and independent raw-data access | Settings → Workspace | Existing server role matrix and approval policy retained |
+| Provider configuration/history | Onboarding and Settings | Secrets write-only; current revision verification required |
+
+### Open parity items
+
+- `/privacy` and `/settings/team` are compatibility render aliases, not HTTP redirects to `/settings/privacy` and `/settings/workspace`.
+- `/executions` and `/audit` redirect to `/activity` without preserving the planned `type` query filter.
+- legacy adapter setup/source routes currently land on Integration Overview rather than a state-resolved creation step or contextual source-contract panel.
+- the full browser matrices passed before the last narrow cache/prefetch-only fix; the focused final real-API/navigation smoke passed afterward, but the full matrices were not rerun.
+- the canonical diff-focused security scan completed with full coverage and zero surviving reportable findings; pull-request evidence remains pending (`VERIFY_PR_URL`).
+
+## Original V1 PRD traceability
 
 | PRD area | Requirement IDs | Owning milestone | Implementation | Verification | Status |
 |---|---|---:|---|---|---|
@@ -101,7 +156,7 @@ Every functional requirement and acceptance criterion will have at least one Giv
 | FR-MAP-001 | `@morphism/matcher` name/token/abbreviation/type/pattern/domain/description-ready/memory scoring | Semantic and 500×500 deterministic tests | Verified |
 | FR-MAP-002, 004 | Suggestion structure separates deterministic/model signals; current matcher uses approved local metadata only | Matcher/API tests | Deterministic portion verified; AI contribution due M5 |
 | FR-MAP-003 | Connector and inspector show sources, target, type, deterministic/combined confidence, evidence, assumptions, risks, and approval state | Browser semantic snapshot | Verified |
-| FR-MAP-005 | Safe/review/clarification/invalid/unmapped classification; every proposal remains unapproved | Matcher tests and canonical browser run | Verified |
+| FR-MAP-005 | Safe/review/clarification/invalid/unmapped classification; only uniquely compatible, lossless, risk-free direct deterministic mappings may auto-approve; semantic/AI proposals remain unapproved | Matcher tests and canonical browser run | Verified |
 | FR-MAP-006…009 | Portable mapping states, approval/rejection, lock, reason-gated ignore, required-target coverage rail | Contract/API tests and browser manual flow | Verified |
 | FR-MAP-010 | SQLite organisation/target-schema memory stores aliases and validated approved transforms without samples | Repository/matcher tests and live SQLite inspection | Verified |
 | FR-TRN-007…010 | Multi-source/manual decisions, reusable sources, lossy and reversibility display, raw closed-AST editing | Browser two-source `coalesce` plus API schema validation | Verified |

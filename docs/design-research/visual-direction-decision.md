@@ -2,13 +2,13 @@
 
 Status: Selected
 Decision date: 2026-07-14
-Development lab: `/design-lab` in development only; production resolves it with `notFound()`
+Development lab: implemented and scored during the research gate, then removed before production handoff as required. The decision record below preserves the evidence without shipping experimental routes or code.
 
 ## Shared comparison content
 
-Each lab direction consumes one typed fixture (`features/design-lab/fixture.ts`) so visual hierarchy—not different copy or a fabricated success state—drives the comparison. The fixture covers the landing hero, provider onboarding, Integration library, intent composer, contract import, build progress, decision queue/inspector, read-only Canvas, test readiness, version impact, and delivery. It explicitly marks provider status as representative, keeps tests blocked rather than passed, keeps the version as an unapproved draft, and reports GitHub pull requests as unsupported.
+Each lab direction consumed one shared typed fixture so visual hierarchy—not different copy or a fabricated success state—drove the comparison. The removed fixture covered the landing hero, provider onboarding, Integration library, intent composer, contract import, build progress, decision queue/inspector, read-only Canvas, test readiness, version impact, and delivery. It explicitly marked provider status as representative, kept tests blocked rather than passed, kept the version as an unapproved draft, and reported GitHub pull requests as unsupported.
 
-The lab also shows light comfortable, dark comfortable, light compact, and dark compact/reduced-motion variants. It is directly loadable only in development and has no production navigation link. It is design evidence, not runtime/provider/test/delivery evidence.
+The lab comparison included light comfortable, dark comfortable, light compact, and dark compact/reduced-motion variants. The retained scorecard is design evidence, not runtime/provider/test/delivery evidence.
 
 ## Directions
 
@@ -65,4 +65,4 @@ The hybrid wins by preserving maximum clarity and daily calm while making the co
 
 ## Rejection and cleanup rule
 
-Precision Ledger and Compiler Atlas remain isolated development references only until the production direction is validated. Before handoff, rejected lab code is deleted; until then the entire lab is dev-only, returns `notFound()` in production, and has no production import or navigation link. No design-lab component may become a user-facing success state or replace capability-backed data.
+Precision Ledger and Compiler Atlas were isolated development references used only for the scored comparison. After production validation, all design-lab code and its route were deleted. This document is the retained decision evidence; no experiment ships or replaces capability-backed data.

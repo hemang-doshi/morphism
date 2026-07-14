@@ -1,12 +1,53 @@
 # Implementation status
 
-Last updated: 2026-07-11
+Last updated: 2026-07-14
 
 ## Current position
 
-Milestones 0–8 are complete. Milestone 9 — hardening and release is next.
+The deterministic V1 baseline through milestone 8 remains implemented. The Production UI/UX Revamp is implemented in the isolated `codex/morphism-ui-revamp` worktree and is in final handoff. The final repository `pnpm check`, web UI suite, audit, bundle, performance, responsive, accessibility, and visual gates passed. Security-contract finalization, focused commits, and the pull request remain pending.
 
-## Completed
+## UI revamp implementation snapshot
+
+### Implemented
+
+- Public product vocabulary is Integration with `integrationId === adapter.id`; Project remains an optional Collection filter and the existing database/compiler model is preserved.
+- Primary navigation is Integrations, Connections, Activity, and Settings. Integration-local navigation is Overview, Decisions, Canvas, Tests, Context & Rules, Versions, and Export.
+- First-use routing requires a currently usable, verified BYOK provider revision and then continues directly into recoverable Integration creation.
+- Provider connection tests, intent interpretation, and rule interpretation use explicit server-generated external-call previews. Confirmation tokens are short-lived, single-use, actor/Integration/provider-revision/fingerprint bound, and audited.
+- Creation persists the goal, interpreted endpoint descriptors, selected source/target artifacts, optional context rules, current step, and completion state.
+- Source acquisition uses the existing CSV/TSV/XLSX/JSON/NDJSON profiling pipeline; pasted representative source JSON goes through the same multipart/worker pipeline. Destination acquisition retains JSON Schema, representative JSON, and the visual builder.
+- Persistent Integration build reuses AI analysis tasks, exact Privacy Preview fingerprints, strict provider response validation, draft checksum conflicts, metadata-only provenance, and local verification.
+- Unique, compatible, lossless direct deterministic identity/rename mappings with no ambiguity, sensitive-field concern, assumption, risk, or AI contribution are auto-approved; semantic and AI-derived proposals remain reviewable.
+- The default workspace is an exception-first decision queue plus focused inspector. Decision resolutions write through to active mappings or clarifications and reject stale checksums with a recoverable `409` payload.
+- The optional Canvas is read-only, dynamically imports React Flow only on its route, and includes a complete semantic relationship table.
+- Safe deterministic tests are persisted by contract-version ID/checksum. GET is read-only; POST runs the local test bench. No local file execution is labeled live verification.
+- Natural-language rules are revisioned, secret-screened, externally confirmed, constrained to existing closed transform/validation schemas and known fields, and snapshotted with immutable versions.
+- Versions delegate to existing personal/team approval and publication gates. Export compiles the existing TypeScript package, exposes a normalized checksummed manifest, streams a ZIP, audits the download, and removes temporary output.
+- Activity consolidates executions, verification, AI metadata, and hash-chained audit events. Execution detail retains cancel, failed-row rerun, checksums, artifact download, expiry, and deletion.
+- Connections exposes real local file/schema methods and explicitly marks OpenAPI, Postman, documentation crawling, databases, business APIs, live verification, and GitHub pull requests unavailable.
+- Settings retains provider management, Privacy and AI-history deletion, theme/density, workspace roles/raw-data access/approval policy, portability, and support bundles.
+- Additive migration `0010` creates Integration metadata, creation drafts, rules, immutable rule snapshots, and checksum-bound verification runs; it backfills existing adapters without renaming legacy tables.
+- Browser presenters strip filesystem paths and enforce raw-data redaction. Sensitive common values are masked during profiling. Default project/package exports are sanitized; value-bearing export requires raw-data permission.
+- Draft-only hard deletion is transactionally blocked by published versions, executions, or active AI work and uses tombstone-based file cleanup with startup reconciliation.
+- Semantic tokens, light/dark/system theme, comfortable/compact density, pre-paint preference bootstrap, Radix-backed owned primitives, Motion reduced-motion handling, skip navigation, loading/error/not-found boundaries, and mobile navigation are implemented.
+- The Precision Ledger and Compiler Atlas design-lab code was removed after selecting Morphism Precision Compiler; the scored decision record remains in documentation.
+
+### Honest capability limits
+
+- GitHub product integration and business API/database connectors do not exist. The production completion path is package download.
+- Production live verification routes are not registered. A test-only browser fixture exercises staging/production confirmation UI without changing production capabilities.
+- Session-only BYOK credentials require re-entry after API restart.
+- `/privacy` and `/settings/team` currently render compatibility aliases of Settings surfaces instead of issuing HTTP redirects. Some legacy redirects land on Integration Overview rather than a contextual source/setup panel.
+
+### Verification state
+
+- Focused API privacy/authorization coverage for restricted clarifications, decision success/conflict responses, version presentation, and raw-authorized behavior has passed during implementation.
+- Final `pnpm check` passed; the web UI suite passed 192/192 and `pnpm audit --prod` reported no vulnerabilities.
+- The full E2E matrix passed 214/214, accessibility passed 38/38 with zero serious/critical violations, visual passed 114/114 with zero diffs, responsive passed 30/30, and performance passed 3/3.
+- Those full browser matrices ran before the last narrow cache/prefetch-only fix. The final fresh real-API and navigation smoke passed 3/3 afterward with zero client errors; the full matrices were not rerun after that narrow fix.
+- Decisions measured 284,838 bytes gzip with 17,395 bytes gzip CSS. Canvas measured 281,612 bytes gzip plus route-lazy React Flow at 57,855 bytes JavaScript and 2,649 bytes CSS.
+
+## Baseline milestones 0–8 completed before the revamp
 
 - PRD and approved milestone plan reviewed.
 - pnpm/Turborepo TypeScript workspace established.
@@ -66,17 +107,17 @@ Milestones 0–8 are complete. Milestone 9 — hardening and release is next.
 
 ## Current work
 
-- Harden performance, accessibility, visual regression, documentation, support diagnostics, and release packaging.
+- Publish the clean revamp branch and open the stacked pull request.
 
 ## Remaining milestones
 
-1. Hardening and release.
+1. Stacked pull request (`VERIFY_PR_URL`).
 
 ## Blockers
 
-None.
+No external implementation blocker is known. The canonical diff-focused security scan completed with full coverage and zero surviving reportable findings. Remaining work is branch publication and release handoff, not an unverified implementation claim.
 
-## Verification evidence
+## Baseline verification evidence (2026-07-10–11)
 
 Milestone 0 evidence (2026-07-10):
 

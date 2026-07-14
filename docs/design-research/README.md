@@ -11,7 +11,7 @@ This directory is the executable design record for the production UI revamp. The
 - [Screen and state matrix](./screen-state-matrix.md)
 - [Research gate](./research-gate.md)
 - [Route and capability parity ledger](./route-capability-parity.md)
-- [Pending evidence index](./evidence-index.md)
+- [Final visual and accessibility evidence index](./evidence-index.md)
 - [Safe browser fixture contract](./test-fixture-contract.md)
 
-Research was consolidated on 2026-07-14. “Adopt” and “adapt” decisions are implementation constraints, not permission to copy another product’s styling or an ambiguously licensed registry component. The direction is selected, but the research evidence gate remains conditional until the explicitly pending screenshots, safe data/provider fixtures, and final clean browser/accessibility runs exist.
+Research was consolidated on 2026-07-14. “Adopt” and “adapt” decisions are implementation constraints, not permission to copy another product’s styling or an ambiguously licensed registry component. The selected direction is supported by 114 final visual snapshots, a deterministic visual rerun, 38/38 accessibility cases, and 30/30 responsive cases. The safe in-process provider transport is test-only and cannot create or imply a production provider, connector, live call, or GitHub capability. Complete end-to-end and repeated final repository commands remain release evidence, not research-gate claims.
