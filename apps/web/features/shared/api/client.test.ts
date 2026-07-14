@@ -47,4 +47,34 @@ describe('apiRequest', () => {
       }),
     );
   });
+
+  it('surfaces the API error envelope and nested trace id used by Fastify routes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'REQUEST_INVALID',
+              message: 'Verify a provider before creating an Integration.',
+              details: { traceId: 'trc_nested' },
+            },
+          }),
+          {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          },
+        ),
+      ),
+    );
+
+    await expect(apiRequest('/integrations')).rejects.toEqual(
+      expect.objectContaining({
+        name: 'ApiError',
+        message: 'Verify a provider before creating an Integration.',
+        status: 409,
+        traceId: 'trc_nested',
+      }),
+    );
+  });
 });

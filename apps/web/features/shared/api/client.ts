@@ -2,10 +2,27 @@ export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:4100/api/v1';
 
 type ErrorPayload = {
-  error?: string;
+  error?:
+    | string
+    | {
+        message?: string;
+        details?: { traceId?: string };
+      };
   message?: string;
   traceId?: string;
 };
+
+function errorDetails(payload: unknown, status: number) {
+  const value = (payload ?? {}) as ErrorPayload;
+  const nested = typeof value.error === 'object' && value.error !== null ? value.error : undefined;
+  return {
+    message:
+      (typeof value.error === 'string' ? value.error : nested?.message) ??
+      value.message ??
+      `Request failed with status ${status}.`,
+    traceId: value.traceId ?? nested?.details?.traceId,
+  };
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -65,11 +82,11 @@ export async function apiRequest<T = unknown>(
   const payload = await responsePayload(response);
 
   if (!response.ok) {
-    const errorPayload = (payload ?? {}) as ErrorPayload;
+    const details = errorDetails(payload, response.status);
     throw new ApiError(
-      errorPayload.error ?? errorPayload.message ?? `Request failed with status ${response.status}.`,
+      details.message,
       response.status,
-      errorPayload.traceId,
+      details.traceId,
       payload,
     );
   }
