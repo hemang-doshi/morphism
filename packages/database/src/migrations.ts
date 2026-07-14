@@ -82,6 +82,12 @@ export function migrateDatabase(): string {
     UPDATE ai_provider_configs
     SET config_json=json_remove(config_json, '$.maxTokens', '$.timeoutMs'), updated_at=CURRENT_TIMESTAMP
     WHERE json_type(config_json, '$.maxTokens') IS NOT NULL OR json_type(config_json, '$.timeoutMs') IS NOT NULL;
+    UPDATE clarification_items
+    SET reason='Provider identified missing context: ' || question
+    WHERE reason='Morphism needs an explicit answer before it can safely complete this mapping.';
+    DELETE FROM clarification_items
+    WHERE status='open'
+      AND question LIKE 'Confirm the mapping for %: the selected semantic intent is inconsistent';
     INSERT INTO system_state(key,value,updated_at) VALUES ('schema_version','0010',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='0010', updated_at=CURRENT_TIMESTAMP;
     COMMIT;
   `);

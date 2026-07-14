@@ -341,6 +341,33 @@ function mappingDecisions(
     const id = String(mapping.id ?? mapping.target ?? 'unknown');
     const target = String(mapping.target ?? 'Unresolved target');
     const blocking = ['unresolved', 'unmapped', 'invalid', 'needs_clarification'].includes(status);
+    const suggestion =
+      mapping.suggestion && typeof mapping.suggestion === 'object'
+        ? (mapping.suggestion as Record<string, unknown>)
+        : null;
+    const suggestionEvidence = Array.isArray(suggestion?.evidence)
+      ? suggestion.evidence.map(String)
+      : [];
+    const suggestionAssumptions = Array.isArray(suggestion?.assumptions)
+      ? suggestion.assumptions.map(String)
+      : [];
+    const suggestionRisks = Array.isArray(suggestion?.risks) ? suggestion.risks.map(String) : [];
+    const confidence =
+      typeof suggestion?.combined_confidence === 'number'
+        ? suggestion.combined_confidence
+        : undefined;
+    const category =
+      status === 'invalid'
+        ? 'validation_conflict'
+        : ['unresolved', 'unmapped'].includes(status)
+          ? 'required_field'
+          : suggestionAssumptions.length > 0
+            ? 'missing_context'
+            : suggestionRisks.some((risk) => /ambig|conflict|disagree|multiple/i.test(risk))
+              ? 'business_ambiguity'
+              : status === 'needs_clarification'
+                ? 'missing_context'
+                : 'semantic_conflict';
     const validationIssue = context.validateMappings
       ? mappingValidationMessage(context, mapping)
       : null;
@@ -363,7 +390,7 @@ function mappingDecisions(
         integrationId,
         title: blocking ? `Resolve ${target}` : `Review ${target}`,
         question: `How should Morphism produce ${target}?`,
-        category: status === 'invalid' ? 'validation_conflict' : blocking ? 'required_field' : 'semantic_conflict',
+        category,
         severity: blocking ? 'blocking' : 'warning',
         status: 'open',
         recommendation: status === 'suggested' && canAccept ? accept : null,
@@ -381,6 +408,17 @@ function mappingDecisions(
         destinationRefs: [{ path: target, label: target }],
         evidence: [
           { label: 'Current mapping status', value: status },
+          ...(confidence === undefined
+            ? []
+            : [
+                {
+                  label: 'Combined confidence',
+                  value: `${Math.round(confidence * 100)}%`,
+                },
+              ]),
+          ...suggestionEvidence.map((value) => ({ label: 'Why Morphism proposed this', value })),
+          ...suggestionAssumptions.map((value) => ({ label: 'Assumption requiring review', value })),
+          ...suggestionRisks.map((value) => ({ label: 'Reason human review is required', value })),
           ...(validationIssue ? [{ label: 'Validation result', value: validationIssue }] : []),
         ],
         consequences: [
@@ -415,7 +453,14 @@ function requiredJsonSchemaPaths(schema: unknown, prefix = ''): string[] {
       : {};
   return required.flatMap((name) => {
     const path = prefix ? `${prefix}.${name}` : name;
-    return [path, ...requiredJsonSchemaPaths(properties[name], path)];
+    const child = properties[name];
+    const nested = requiredJsonSchemaPaths(child, path);
+    const childRecord =
+      child && typeof child === 'object' && !Array.isArray(child)
+        ? (child as Record<string, unknown>)
+        : null;
+    const isObject = childRecord?.type === 'object' || Boolean(childRecord?.properties);
+    return isObject ? nested : [path, ...nested];
   });
 }
 
@@ -514,11 +559,21 @@ export function integrationDecisions(
   const workspace = getAdapter(integrationId);
   if (!workspace) return undefined;
   const context = decisionContext(workspace);
-  const mappingItems = mappingDecisions(integrationId, context);
-  const requiredTargetItems = requiredTargetDecisions(integrationId, context);
-  const clarificationItems = listClarifications(workspace.adapter.activeDraftVersionId)
+  const openClarifications = listClarifications(workspace.adapter.activeDraftVersionId)
     .map((item) => sanitizeClarificationForBrowser(item, rawDataAccess))
-    .filter((item) => item.status === 'open')
+    .filter((item) => item.status === 'open');
+  const clarificationTargets = new Set(
+    openClarifications.flatMap((item) =>
+      Array.isArray(item.context.targets) ? item.context.targets.map(String) : [],
+    ),
+  );
+  const mappingItems = mappingDecisions(integrationId, context).filter(
+    (item) => !item.destinationRefs.some((reference) => clarificationTargets.has(reference.path)),
+  );
+  const requiredTargetItems = requiredTargetDecisions(integrationId, context).filter(
+    (item) => !item.destinationRefs.some((reference) => clarificationTargets.has(reference.path)),
+  );
+  const clarificationItems = openClarifications
     .map((item) =>
       integrationDecisionSchema.parse({
         id: `clarification:${item.id}`,

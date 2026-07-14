@@ -353,6 +353,7 @@ export function preparePrivacyPreview(input: {
   config: ProviderConfig;
   sourceFields: ProfileFieldForAI[];
   targetFields: TargetField[];
+  businessContext?: { goal?: string; rules?: string[] } | undefined;
   excludedFields?: string[];
   excludedSamples?: Record<string, number[]>;
 }): PrivacyPreview {
@@ -405,6 +406,16 @@ export function preparePrivacyPreview(input: {
   const outboundPayload = {
     task: 'mapping_suggestions',
     promptTemplateVersion: 'mapping-v2',
+    ...(input.businessContext?.goal || input.businessContext?.rules?.length
+      ? {
+          context: {
+            ...(input.businessContext.goal ? { goal: input.businessContext.goal } : {}),
+            ...(input.businessContext.rules?.length
+              ? { rules: input.businessContext.rules }
+              : {}),
+          },
+        }
+      : {}),
     source: { fields },
     target: { fields: targetFields },
     rules: {
@@ -482,6 +493,14 @@ export type CombinedMappingProposal = {
   };
 };
 
+function isSafeAutomaticTransform(transform: TransformNode): boolean {
+  return (
+    transform.op === 'identity' ||
+    transform.op === 'trim' ||
+    (transform.op === 'cast' && transform.to === 'string')
+  );
+}
+
 export function combineAIWithDeterministic(
   response: AIResponse,
   deterministic: HeuristicSuggestion[],
@@ -497,29 +516,54 @@ export function combineAIWithDeterministic(
     proposal: AIResponse['proposals'][number],
     baseline: HeuristicSuggestion | undefined,
   ): CombinedMappingProposal => {
+    const transform = proposal.transform as TransformNode;
     const deterministicScore = baseline?.deterministicScore ?? 0;
     const deterministicDisagrees =
       Boolean(baseline) &&
       (baseline!.sources.length !== proposal.sources.length ||
         baseline!.sources.some((source) => !proposal.sources.includes(source)));
+    const aiResolvesDeterministicAmbiguity =
+      proposal.modelConfidence >= 0.9 &&
+      !proposal.clarificationQuestion &&
+      proposal.assumptions.length === 0 &&
+      isSafeAutomaticTransform(transform) &&
+      !proposal.risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
+    const disagreementRequiresReview =
+      deterministicDisagrees && !aiResolvesDeterministicAmbiguity;
     const risks = [
       ...proposal.risks,
-      ...(deterministicDisagrees
+      ...(disagreementRequiresReview
         ? ['AI source selection disagrees with the deterministic candidate; human review is required.']
         : []),
     ];
-    const combined =
-      Math.round((deterministicScore * 0.8 + proposal.modelConfidence * 0.2) * 1000) / 1000;
+    const combinedWeight = baseline
+      ? baseline.confidenceState === 'clarification'
+        ? deterministicScore * 0.35 + proposal.modelConfidence * 0.65
+        : deterministicScore * 0.8 + proposal.modelConfidence * 0.2
+      : proposal.modelConfidence;
+    const combined = Math.round(combinedWeight * 1000) / 1000;
     const ambiguous =
       Boolean(proposal.clarificationQuestion) ||
-      deterministicDisagrees || risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
-    const transform = proposal.transform as TransformNode;
+      disagreementRequiresReview ||
+      risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
+    const autoResolved =
+      !ambiguous &&
+      (combined >= 0.8 || proposal.modelConfidence >= 0.95) &&
+      proposal.modelConfidence >= 0.9 &&
+      proposal.assumptions.length === 0 &&
+      risks.length === 0 &&
+      isSafeAutomaticTransform(transform);
     return {
       id: proposal.id,
       target: proposal.target,
       sources: proposal.sources,
       transform,
-      status: combined < 0.7 || ambiguous ? 'needs_clarification' : 'suggested',
+      status: autoResolved
+        ? 'approved'
+        : combined < 0.7 || ambiguous
+          ? 'needs_clarification'
+          : 'suggested',
+      ...(autoResolved ? { locked: true as const } : {}),
       reversible: 'partial',
       lossy: false,
       suggestion: {
@@ -535,7 +579,7 @@ export function combineAIWithDeterministic(
         evidence: proposal.evidence,
         assumptions: proposal.assumptions,
         risks,
-        human_approval_required: true,
+        human_approval_required: !autoResolved,
       },
     };
   };
@@ -608,7 +652,7 @@ export async function runMappingAI(input: {
     throw new Error('Privacy Preview fingerprint no longer matches the outbound payload.');
   const model = input.model ?? (await createProviderModel(input.config, input.secret));
   const system =
-    'You propose only safe Morphism semantic mapping recipes. Never approve, publish, execute, reveal secrets, or invent source/target fields. Return one JSON object with exactly `proposals` and `clarifications`, with no Markdown. Every proposal must use exact source field names and target paths from the context. `sources` contains one to three candidates with a role of primary, tax, rate, or component and a short semantic explanation. Use intent direct, normalize_text, cast, parse_date, arithmetic, or currency_amount. Use operation none, trim, uppercase, lowercase, title_case, cast_string, cast_integer, cast_decimal, or cast_boolean. An explicit source whose semantic meaning matches the target always wins over a derivation: map an available subtotal, tax, total, net, gross, billing, shipping, pickup, or delivery field directly. Use arithmetic only when no explicitly matching source exists. For currency_amount, choose an already semantically matching net or gross source; when an explicit matching NET or GROSS field exists, use that direct field instead of deriving it from other monetary fields. If tax treatment is uncertain, omit the proposal and add a clarification. Use empty dateFormats except parse_date. Never invent an unsupported conversion.';
+    'You propose only safe Morphism semantic mapping recipes. Never approve, publish, execute, reveal secrets, or invent source/target fields. Return one JSON object with exactly `proposals` and `clarifications`, with no Markdown. Evaluate every target path exactly once: return either one proposal or one clarification for it. Ask a human only when the supplied field metadata and business context are genuinely insufficient or conflicting; do not ask merely because deterministic name matching could be ambiguous. Every proposal must use exact source field names and target paths from the context. `sources` contains one to three candidates with a role of primary, tax, rate, or component and a short semantic explanation. Use intent direct, normalize_text, cast, parse_date, arithmetic, or currency_amount. Use operation none, trim, uppercase, lowercase, title_case, cast_string, cast_integer, cast_decimal, or cast_boolean. An explicit source whose semantic meaning matches the target always wins over a derivation: map an available subtotal, tax, total, net, gross, billing, shipping, pickup, or delivery field directly. Business context rules override weaker name similarity when they explicitly identify canonical or historical fields. Use arithmetic only when no explicitly matching source exists. For currency_amount, choose an already semantically matching net or gross source; when an explicit matching NET or GROSS field exists, use that direct field instead of deriving it from other monetary fields. If tax treatment is uncertain, omit the proposal and add a clarification. Use empty dateFormats except parse_date. Never invent an unsupported conversion.';
   const result = await generateText({
     model,
     output: Output.object({ schema: mappingRecipeResponseSchema }),
@@ -903,16 +947,31 @@ function mappingRecipeTransform(
   if (!primary) throw new Error('a primary source is required');
   const field: TransformNode = { op: 'field', name: primary };
   if (proposal.intent === 'direct' || proposal.intent === 'currency_amount') {
-    if (proposal.operation !== 'none') throw new Error('the selected semantic intent is inconsistent');
     if (proposal.intent === 'currency_amount') {
+      if (proposal.operation !== 'none')
+        throw new Error('the selected semantic intent is inconsistent');
       if (proposal.sources.length !== 1)
         throw new Error('currency mapping must use one semantically matching source');
       const expected = currencyTreatment(proposal.target);
       const described = `${primary} ${proposal.sources[0]?.semantic ?? ''}`.toLowerCase();
       if (expected && !described.includes(expected))
         throw new Error(`the source does not establish that it is ${expected}`);
+      return { op: 'identity', input: field };
     }
-    return { op: 'identity', input: field };
+    if (proposal.operation === 'none') return { op: 'identity', input: field };
+    if (['trim', 'uppercase', 'lowercase', 'title_case'].includes(proposal.operation))
+      return {
+        op: proposal.operation as 'trim' | 'uppercase' | 'lowercase' | 'title_case',
+        input: field,
+      };
+    const directCast = proposal.operation.replace(/^cast_/, '');
+    if (['string', 'integer', 'decimal', 'boolean'].includes(directCast))
+      return {
+        op: 'cast',
+        input: field,
+        to: directCast as 'string' | 'integer' | 'decimal' | 'boolean',
+      };
+    throw new Error('the selected semantic intent is inconsistent');
   }
   if (proposal.intent === 'normalize_text') {
     if (!['trim', 'uppercase', 'lowercase', 'title_case'].includes(proposal.operation))

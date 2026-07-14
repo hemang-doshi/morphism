@@ -186,6 +186,10 @@ describe('BYOK provider control plane', () => {
         { ...source, name: 'private_note', neverShareable: true },
       ],
       targetFields: [{ path: 'product.sku', type: 'string', required: true, nullable: false }],
+      businessContext: {
+        goal: 'Map partner identifiers into the canonical product contract.',
+        rules: ['sku_code is canonical; legacy_sku is historical only.'],
+      },
     });
     expect(preview.fields.map((field) => field.name)).toEqual(['sku']);
     expect(preview.excluded).toEqual([
@@ -195,6 +199,12 @@ describe('BYOK provider control plane', () => {
     expect(JSON.stringify(preview.outboundPayload)).not.toContain('sk_live');
     expect(JSON.stringify(preview.outboundPayload)).not.toContain('SKU-1');
     expect(preview.fields[0]?.samples).toEqual(['<STRING>']);
+    expect(preview.outboundPayload).toMatchObject({
+      context: {
+        goal: 'Map partner identifiers into the canonical product contract.',
+        rules: ['sku_code is canonical; legacy_sku is historical only.'],
+      },
+    });
     expect(preview.contextFingerprint).toMatch(/^sha256:/);
   });
   it('rejects unsupported transform operations and unknown fields', () => {
@@ -848,7 +858,43 @@ describe('BYOK provider control plane', () => {
     ]);
   });
 
-  it('flags disagreement with deterministic evidence for human review', () => {
+  it.each([
+    ['trim', 'trim'],
+    ['cast_string', 'cast'],
+  ] as const)(
+    'accepts a direct semantic recipe with the harmless %s operation',
+    (operation, expectedOperation) => {
+      const result = materializeMappingRecipeResponse(
+        {
+          proposals: [
+            {
+              id: 'direct_normalized',
+              target: 'supplier.name',
+              intent: 'direct',
+              sources: [
+                { field: 'supplier_name', role: 'primary', semantic: 'supplier name' },
+              ],
+              operation,
+              arithmeticOperator: 'none',
+              dateFormats: [],
+              modelConfidence: 0.99,
+              evidence: ['Exact semantic match'],
+              assumptions: [],
+              risks: [],
+            },
+          ],
+          clarifications: [],
+        },
+        new Set(['supplier_name']),
+        new Set(['supplier.name']),
+      );
+
+      expect(result.clarifications).toEqual([]);
+      expect(result.proposals[0]?.transform).toMatchObject({ op: expectedOperation });
+    },
+  );
+
+  it('flags low-confidence disagreement with deterministic evidence for human review', () => {
     const combined = combineAIWithDeterministic(
       {
         proposals: [
@@ -857,7 +903,7 @@ describe('BYOK provider control plane', () => {
             target: 'product.sku',
             sources: ['supplier_code'],
             transform: { op: 'identity', input: { op: 'field', name: 'supplier_code' } },
-            modelConfidence: 0.95,
+            modelConfidence: 0.82,
             evidence: [],
             assumptions: [],
             risks: [],
@@ -870,6 +916,51 @@ describe('BYOK provider control plane', () => {
 
     expect(combined[0]).toMatchObject({ status: 'needs_clarification' });
     expect(combined[0]?.suggestion.risks[0]).toMatch(/disagrees/i);
+  });
+
+  it('lets a high-confidence AI proposal resolve a deterministic ambiguity', () => {
+    const [combined] = combineAIWithDeterministic(
+      {
+        proposals: [
+          {
+            id: 'ai_sku_code',
+            target: 'product.sku',
+            sources: ['sku_code'],
+            transform: { op: 'identity', input: { op: 'field', name: 'sku_code' } },
+            modelConfidence: 0.96,
+            evidence: ['The target description identifies sku_code as the canonical SKU.'],
+            assumptions: [],
+            risks: [],
+          },
+        ],
+        clarifications: [],
+      },
+      [
+        deterministicDirect({
+          sources: ['supplier_code'],
+          transform: { op: 'identity', input: { op: 'field', name: 'supplier_code' } },
+          deterministicScore: 0.71,
+          combinedConfidence: 0.71,
+          confidenceState: 'clarification',
+          autoApprovable: false,
+          risks: ['Multiple source fields are plausible; source selection is ambiguous.'],
+        }),
+      ],
+    );
+
+    expect(combined).toMatchObject({
+      id: 'ai_sku_code',
+      sources: ['sku_code'],
+      status: 'approved',
+      locked: true,
+      suggestion: {
+        model_score: 0.96,
+        human_approval_required: false,
+      },
+    });
+    expect(combined?.suggestion.risks).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/disagrees/i)]),
+    );
   });
 
   it('auto-applies only a safe deterministic-only mapping', () => {
@@ -892,7 +983,7 @@ describe('BYOK provider control plane', () => {
     expect(combined).not.toHaveProperty('suggestion.model_score');
   });
 
-  it('keeps an AI-contributed mapping suggested even when it agrees with the safe matcher verdict', () => {
+  it('auto-resolves a risk-free high-confidence AI mapping that agrees with the safe matcher verdict', () => {
     const [combined] = combineAIWithDeterministic(
       {
         proposals: [
@@ -914,10 +1005,94 @@ describe('BYOK provider control plane', () => {
 
     expect(combined).toMatchObject({
       id: 'ai_sku',
-      status: 'suggested',
-      suggestion: { human_approval_required: true },
+      status: 'approved',
+      locked: true,
+      suggestion: { human_approval_required: false },
     });
-    expect(combined).not.toHaveProperty('locked', true);
+  });
+
+  it.each([
+    {
+      label: 'trimmed semantic text',
+      transform: { op: 'trim', input: { op: 'field', name: 'supplier_name' } } as const,
+    },
+    {
+      label: 'a string representation',
+      transform: {
+        op: 'cast',
+        input: { op: 'field', name: 'supplier_name' },
+        to: 'string',
+      } as const,
+    },
+  ])('auto-resolves $label when AI confidence is high and evidence is risk-free', ({ transform }) => {
+    const [combined] = combineAIWithDeterministic(
+      {
+        proposals: [
+          {
+            id: 'ai_supplier_name',
+            target: 'supplier.name',
+            sources: ['supplier_name'],
+            transform,
+            modelConfidence: 0.99,
+            evidence: ['Direct semantic match for supplier name'],
+            assumptions: [],
+            risks: [],
+          },
+        ],
+        clarifications: [],
+      },
+      [
+        deterministicDirect({
+          target: 'supplier.name',
+          sources: ['supplier_name'],
+          deterministicScore: 0.58,
+          combinedConfidence: 0.58,
+          autoApprovable: false,
+        }),
+      ],
+    );
+
+    expect(combined).toMatchObject({
+      status: 'approved',
+      locked: true,
+      suggestion: { human_approval_required: false },
+    });
+  });
+
+  it('lets a high-confidence safe AI mapping override a weaker deterministic source choice', () => {
+    const [combined] = combineAIWithDeterministic(
+      {
+        proposals: [
+          {
+            id: 'ai_title',
+            target: 'product.title',
+            sources: ['product_name'],
+            transform: { op: 'trim', input: { op: 'field', name: 'product_name' } },
+            modelConfidence: 0.95,
+            evidence: ['product_name is the canonical title'],
+            assumptions: [],
+            risks: [],
+          },
+        ],
+        clarifications: [],
+      },
+      [
+        deterministicDirect({
+          target: 'product.title',
+          sources: ['alternate_title'],
+          transform: { op: 'identity', input: { op: 'field', name: 'alternate_title' } },
+          deterministicScore: 0.99,
+          combinedConfidence: 0.99,
+        }),
+      ],
+    );
+
+    expect(combined).toMatchObject({
+      sources: ['product_name'],
+      status: 'approved',
+      locked: true,
+      suggestion: { risks: [], human_approval_required: false },
+    });
   });
 
   it('keeps sensitive deterministic-only mappings suggested', () => {

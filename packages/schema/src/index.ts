@@ -12,14 +12,17 @@ function resolveRef(root: Record<string, unknown>, schema: Record<string, unknow
   return { ...asRecord(value, path), ...Object.fromEntries(Object.entries(schema).filter(([key]) => key !== '$ref')) };
 }
 
-function walk(root: Record<string, unknown>, raw: Record<string, unknown>, prefix: string, parentRequired: Set<string>, fields: TargetField[], seen: Set<Record<string, unknown>>): void {
+function walk(root: Record<string, unknown>, raw: Record<string, unknown>, prefix: string, parentRequired: Set<string>, fields: TargetField[], seen: Set<Record<string, unknown>>, activeRefs = new Set<string>()): void {
+  const ref = typeof raw.$ref === 'string' ? raw.$ref : undefined;
+  if (ref && activeRefs.has(ref)) throw new TargetSchemaError('CYCLIC_SCHEMA_UNSUPPORTED', 'Recursive target schemas are not supported in V1.', prefix);
+  const nextRefs = new Set(activeRefs); if (ref) nextRefs.add(ref);
   const schema = resolveRef(root, raw, prefix || '$'); if (seen.has(schema)) throw new TargetSchemaError('CYCLIC_SCHEMA_UNSUPPORTED', 'Recursive target schemas are not supported in V1.', prefix); seen.add(schema);
   const rawType = schema.type; const types = Array.isArray(rawType) ? rawType : [rawType ?? (schema.properties ? 'object' : 'string')]; const nullable = types.includes('null'); const type = types.find((candidate) => candidate !== 'null');
   if (type === 'array' || schema.items) throw new TargetSchemaError('TARGET_ARRAY_UNSUPPORTED', 'Target arrays are not supported in V1.', prefix);
   if (type === 'object' || schema.properties) {
     if (prefix) fields.push({ path: prefix, type: 'object', required: parentRequired.has(prefix.split('.').at(-1)!), nullable, ...(typeof schema.description === 'string' ? { description: schema.description } : {}) });
     const properties = asRecord(schema.properties ?? {}, prefix || '$'); const required = new Set(Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === 'string') : []);
-    for (const [name, child] of Object.entries(properties)) { if (forbiddenKeys.has(name)) throw new TargetSchemaError('TARGET_KEY_UNSAFE', 'Unsafe target field name.', name); walk(root, asRecord(child, `${prefix}.${name}`), prefix ? `${prefix}.${name}` : name, required, fields, new Set(seen)); }
+    for (const [name, child] of Object.entries(properties)) { if (forbiddenKeys.has(name)) throw new TargetSchemaError('TARGET_KEY_UNSAFE', 'Unsafe target field name.', name); walk(root, asRecord(child, `${prefix}.${name}`), prefix ? `${prefix}.${name}` : name, required, fields, new Set(seen), nextRefs); }
     return;
   }
   const enumValues = Array.isArray(schema.enum) ? schema.enum.filter((value): value is string | number | boolean | null => value === null || ['string', 'number', 'boolean'].includes(typeof value)) : undefined;

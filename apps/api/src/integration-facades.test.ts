@@ -596,6 +596,16 @@ describe('Integration verification, governance, and export façades', () => {
           transform: { op: 'identity', input: { op: 'field', name: 'item_code' } },
           status: 'suggested',
           reversible: 'full',
+          suggestion: {
+            mapping_type: 'direct',
+            deterministic_score: 0.7,
+            model_score: 0.91,
+            combined_confidence: 0.84,
+            evidence: ['The provider matched the canonical SKU semantics.'],
+            assumptions: [],
+            risks: ['A legacy SKU field also exists.'],
+            human_approval_required: true,
+          },
         },
       ],
       ignoredSources: [],
@@ -605,6 +615,23 @@ describe('Integration verification, governance, and export façades', () => {
       method: 'GET',
       url: `/api/v1/integrations/${integration.id}/decisions`,
     });
+    expect(state.json().items).toEqual([
+      expect.objectContaining({
+        id: 'mapping:map_sku',
+        category: 'semantic_conflict',
+        evidence: expect.arrayContaining([
+          { label: 'Combined confidence', value: '84%' },
+          {
+            label: 'Why Morphism proposed this',
+            value: 'The provider matched the canonical SKU semantics.',
+          },
+          {
+            label: 'Reason human review is required',
+            value: 'A legacy SKU field also exists.',
+          },
+        ]),
+      }),
+    ]);
     const deferred = await app.inject({
       method: 'PATCH',
       url: `/api/v1/integrations/${integration.id}/decisions/mapping:map_sku`,
@@ -718,6 +745,12 @@ describe('Integration verification, governance, and export façades', () => {
       () => expect(getAIAnalysisTask(taskId)?.status).toBe('completed'),
       { timeout: 3_000, interval: 10 },
     );
+    expect(runMappingAI).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ provider: 'openai', model: 'gpt-5-mini' }),
+        secret: 'test-only-provider-key',
+      }),
+    );
     const task = getAIAnalysisTask(taskId)!;
     expect(task.result).toMatchObject({
       application: {
@@ -733,7 +766,14 @@ describe('Integration verification, governance, and export façades', () => {
       (task.result as { application: { proposalCount: number } }).application.proposalCount,
     ).toBe(persistedMappings.length);
     expect(persistedMappings).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: 'map_sku', status: 'suggested' })]),
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'map_sku',
+          status: 'approved',
+          locked: true,
+          suggestion: expect.objectContaining({ human_approval_required: false }),
+        }),
+      ]),
     );
     expect(new Set(persistedMappings.map((mapping) => mapping.id)).size).toBe(
       persistedMappings.length,
@@ -742,7 +782,29 @@ describe('Integration verification, governance, and export façades', () => {
       persistedMappings.length,
     );
     expect(listClarifications(integration.activeDraftVersionId)).toEqual([
-      expect.objectContaining({ mappingRuleId: 'clarify_title', status: 'open' }),
+      expect.objectContaining({
+        mappingRuleId: 'clarify_title',
+        status: 'open',
+        reason: expect.stringContaining('Should empty product names remain empty?'),
+      }),
+    ]);
+    const decisions = await app.inject({
+      method: 'GET',
+      url: `/api/v1/integrations/${integration.id}/decisions`,
+    });
+    expect(decisions.statusCode).toBe(200);
+    expect(decisions.json().items).toEqual([
+      expect.objectContaining({
+        id: expect.stringMatching(/^clarification:/),
+        category: 'missing_context',
+        question: 'Should empty product names remain empty?',
+        evidence: [
+          expect.objectContaining({
+            label: 'Why Morphism is asking',
+            value: expect.stringContaining('Should empty product names remain empty?'),
+          }),
+        ],
+      }),
     ]);
     expect(getContractVersion(integration.activeDraftVersionId)?.contract).toMatchObject({
       provenance: {

@@ -70,6 +70,18 @@ describe('deterministic mapping matcher', () => {
     expect(result?.assumptions).not.toHaveLength(0);
   });
 
+  it('emits only date formats supported by the transform runtime for timestamps', () => {
+    const [result] = suggestMappings(
+      [source('created_at', 'date')],
+      [{ path: 'createdAt', type: 'timestamp', required: true, nullable: false }],
+    );
+
+    expect(result?.transform).toMatchObject({
+      op: 'parse_date',
+      formats: ['ISO_8601', 'YYYY-MM-DD'],
+    });
+  });
+
   it('does not auto-approve approved memory with a consequential transform', () => {
     const transform = {
       op: 'trim' as const,

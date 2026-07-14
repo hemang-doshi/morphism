@@ -34,6 +34,8 @@ describe('file and value security helpers', () => {
       '\'=HYPERLINK("https://evil")',
     );
     expect(neutralizeSpreadsheetCell('ordinary')).toBe('ordinary');
+    expect(neutralizeSpreadsheetCell('')).toBe('');
+    expect(neutralizeSpreadsheetCell('   ')).toBe('   ');
   });
 
   it('encrypts retained bytes with authenticated AES-256-GCM', () => {

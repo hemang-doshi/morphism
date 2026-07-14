@@ -24,7 +24,7 @@ export type CanvasNodeModel = {
   position: { x: number; y: number };
   data: CanvasNodeData;
   ariaLabel: string;
-  draggable: false;
+  draggable: true;
   selectable: boolean;
   focusable: boolean;
 };
@@ -146,6 +146,15 @@ function chunk<T>(values: T[], size: number) {
   return groups;
 }
 
+function groupPositions<T>(groups: T[][], start = 145) {
+  let y = start;
+  return groups.map((group) => {
+    const position = y;
+    y += 82 + group.length * 22 + 32;
+    return position;
+  });
+}
+
 function markers(decision: IntegrationDecision) {
   const values = new Set<string>();
   if (decision.status === 'open') values.add('Open decision');
@@ -171,6 +180,8 @@ export function buildCanvasModel(
   const destinationFields = uniqueFields(visible, 'destinationRefs');
   const sourceGroups = chunk(sourceFields, groupSize);
   const destinationGroups = chunk(destinationFields, groupSize);
+  const sourceGroupPositions = groupPositions(sourceGroups);
+  const destinationGroupPositions = groupPositions(destinationGroups);
   const sourceGroupByField = new Map<string, string>();
   const destinationGroupByField = new Map<string, string>();
 
@@ -196,14 +207,14 @@ export function buildCanvasModel(
         kind: 'source',
       },
       ariaLabel: `Source contract, ${sourceLabel}`,
-      draggable: false,
+      draggable: true,
       selectable: true,
       focusable: true,
     },
     ...sourceGroups.map<CanvasNodeModel>((group, index) => ({
       id: `source-fields-${index}`,
       type: 'fieldGroup',
-      position: { x: 0, y: 145 + index * 128 },
+      position: { x: 0, y: sourceGroupPositions[index]! },
       data: {
         label: `Source fields ${index * groupSize + 1}–${index * groupSize + group.length}`,
         subtitle: `${group.length} fields`,
@@ -214,7 +225,7 @@ export function buildCanvasModel(
         kind: 'source-group',
       },
       ariaLabel: `Source field group ${index + 1}, ${group.length} fields`,
-      draggable: false,
+      draggable: true,
       selectable: true,
       focusable: true,
     })),
@@ -233,7 +244,7 @@ export function buildCanvasModel(
         kind: 'compiler',
       },
       ariaLabel: `Morphism compiler, ${visible.length} consequential paths`,
-      draggable: false,
+      draggable: true,
       selectable: false,
       focusable: false,
     },
@@ -250,14 +261,14 @@ export function buildCanvasModel(
         kind: 'destination',
       },
       ariaLabel: `Destination contract, ${destinationLabel}`,
-      draggable: false,
+      draggable: true,
       selectable: true,
       focusable: true,
     },
     ...destinationGroups.map<CanvasNodeModel>((group, index) => ({
       id: `destination-fields-${index}`,
       type: 'fieldGroup',
-      position: { x: 790, y: 145 + index * 128 },
+      position: { x: 790, y: destinationGroupPositions[index]! },
       data: {
         label: `Destination fields ${index * groupSize + 1}–${index * groupSize + group.length}`,
         subtitle: `${group.length} fields`,
@@ -268,7 +279,7 @@ export function buildCanvasModel(
         kind: 'destination-group',
       },
       ariaLabel: `Destination field group ${index + 1}, ${group.length} fields`,
-      draggable: false,
+      draggable: true,
       selectable: true,
       focusable: true,
     })),

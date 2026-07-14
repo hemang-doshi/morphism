@@ -75,8 +75,10 @@ function CanvasSurface({
   return (
     <ReactFlow<Node<CanvasNodeData>, Edge<CanvasEdgeData>>
       ariaLabelConfig={{
-        'node.a11yDescription.default': 'Press Enter or Space to select this read-only contract group.',
-        'node.a11yDescription.keyboardDisabled': 'This contract group is read only.',
+        'node.a11yDescription.default':
+          'Press Enter or Space to select this contract group, then use arrow keys to reposition it.',
+        'node.a11yDescription.keyboardDisabled':
+          'This contract group can be repositioned with pointer drag.',
         'edge.a11yDescription.default': 'Press Enter or Space to select this read-only transformation path.',
         'controls.ariaLabel': 'Canvas view controls',
         'controls.fitView.ariaLabel': 'Fit Integration to view',
@@ -94,7 +96,7 @@ function CanvasSurface({
       maxZoom={1.5}
       nodes={nodes}
       nodesConnectable={false}
-      nodesDraggable={false}
+      nodesDraggable
       nodesFocusable
       nodeTypes={nodeTypes}
       onlyRenderVisibleElements

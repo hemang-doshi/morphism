@@ -181,6 +181,27 @@ describe('buildCanvasModel', () => {
     expect(model.rows[0]?.destinationFields).toHaveLength(500);
     expect(duration).toBeLessThan(200);
   });
+
+  it('spaces field groups by their rendered content and makes the canvas nodes draggable', () => {
+    const decisions = Array.from({ length: 25 }, (_, index) => ({
+      ...decision,
+      id: `mapping:field-${index}`,
+      sourceRefs: [{ path: `source.field_${index}`, label: `source.field_${index}` }],
+      destinationRefs: [
+        { path: `destination.field_${index}`, label: `destination.field_${index}` },
+      ],
+    }));
+    const model = buildCanvasModel(
+      { integration, decisions },
+      { filter: 'all', grouping: 'comfortable', query: '' },
+    );
+    const sourceGroups = model.nodes.filter((node) => node.data.kind === 'source-group');
+
+    expect(model.nodes.every((node) => node.draggable)).toBe(true);
+    expect(sourceGroups).toHaveLength(3);
+    expect(sourceGroups[1]!.position.y - sourceGroups[0]!.position.y).toBeGreaterThanOrEqual(330);
+    expect(sourceGroups[2]!.position.y - sourceGroups[1]!.position.y).toBeGreaterThanOrEqual(330);
+  });
 });
 
 describe('CanvasAccessibleList', () => {

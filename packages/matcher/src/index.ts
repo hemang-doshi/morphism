@@ -133,7 +133,7 @@ function defaultTransform(
     };
   if (target.type === 'timestamp')
     return {
-      node: { op: 'parse_date', input, formats: ['YYYY-MM-DDTHH:mm:ssZ', 'YYYY-MM-DD'] },
+      node: { op: 'parse_date', input, formats: ['ISO_8601', 'YYYY-MM-DD'] },
       type: 'transformed',
       reversible: 'partial',
       lossy: false,

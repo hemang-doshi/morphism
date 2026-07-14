@@ -842,7 +842,7 @@ export function applyIntegrationBuildResult(input: {
           row.active_draft_version_id,
           clarification.id,
           clarification.question,
-          'Morphism needs an explicit answer before it can safely complete this mapping.',
+          `Provider identified missing context: ${clarification.question}`,
           JSON.stringify({ targets: clarification.targets, sources: clarification.sources }),
           JSON.stringify({ type: 'string' }),
           actorId,

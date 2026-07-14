@@ -135,8 +135,8 @@ export function CanvasRoute({ integrationId }: { integrationId: string }) {
         <div className={styles.visualHeading}>
           <h3 id="visual-canvas-heading">Visual contract paths</h3>
           <p>
-            Nodes are read-only. Open decisions and failures use labeled markers; color is never the
-            only signal.
+            Drag nodes to rearrange your view. Open decisions and failures use labeled markers;
+            color is never the only signal.
           </p>
         </div>
         <IntegrationCanvas

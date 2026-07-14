@@ -42,6 +42,7 @@ import {
   getExecution,
   getExecutionByIdempotencyKey,
   getAIProviderConfig,
+  getIntegrationCreationDraft,
   getProject,
   getSourceArtifact,
   getUserForLogin,
@@ -220,6 +221,16 @@ function providerSecret(record: AIProviderConfigRecord): string | undefined {
     return decryptProviderSecret(Buffer.from(record.encryptedSecret, 'base64'), key);
   }
   return undefined;
+}
+
+function mappingBusinessContext(integrationId: string) {
+  const draft = getIntegrationCreationDraft(integrationId);
+  if (!draft) return undefined;
+  const rules = draft.contextRules.flatMap((rule) =>
+    typeof rule.text === 'string' && rule.text.trim() ? [rule.text.trim()] : [],
+  );
+  const goal = draft.goal.trim();
+  return goal || rules.length ? { ...(goal ? { goal } : {}), ...(rules.length ? { rules } : {}) } : undefined;
 }
 function providerConnectionFailure(error: unknown): string {
   const details =
@@ -502,6 +513,7 @@ export async function registerRoutes(
       config,
       sourceFields,
       targetFields,
+      businessContext: mappingBusinessContext(task.adapterId),
       ...(excludedFields ? { excludedFields } : {}),
       ...(excludedSamples ? { excludedSamples } : {}),
     });
@@ -1476,6 +1488,7 @@ export async function registerRoutes(
       config,
       sourceFields: (source.profile as { fields: ProfileFieldForAI[] }).fields,
       targetFields: importJsonSchema(JSON.parse(target.schema_json)).fields,
+      businessContext: mappingBusinessContext(integrationId),
       ...(excludedFields ? { excludedFields } : {}),
       ...(excludedSamples ? { excludedSamples } : {}),
     });
@@ -1535,6 +1548,7 @@ export async function registerRoutes(
           config,
           sourceFields: (source.profile as { fields: ProfileFieldForAI[] }).fields,
           targetFields: importJsonSchema(JSON.parse(target.schema_json)).fields,
+          businessContext: mappingBusinessContext(adapterId),
           ...(body.excludedFields ? { excludedFields: body.excludedFields } : {}),
           ...(body.excludedSamples ? { excludedSamples: body.excludedSamples } : {}),
         }),
@@ -1568,6 +1582,7 @@ export async function registerRoutes(
       config,
       sourceFields,
       targetFields,
+      businessContext: mappingBusinessContext(adapterId),
       ...(body.excludedFields ? { excludedFields: body.excludedFields } : {}),
       ...(body.excludedSamples ? { excludedSamples: body.excludedSamples } : {}),
     });

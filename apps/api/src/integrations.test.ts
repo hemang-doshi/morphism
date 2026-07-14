@@ -476,8 +476,14 @@ describe('Integration facade', () => {
       name: 'Required target',
       schema: {
         type: 'object',
-        properties: { email: { type: 'string' }, optional_note: { type: 'string' } },
-        required: ['email'],
+        properties: {
+          profile: {
+            type: 'object',
+            properties: { email: { type: 'string' }, optional_note: { type: 'string' } },
+            required: ['email'],
+          },
+        },
+        required: ['profile'],
       },
     });
     const database = openDatabase();
@@ -495,12 +501,15 @@ describe('Integration facade', () => {
     expect(decisions.json().items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: 'target:email',
+          id: 'target:profile.email',
           category: 'required_field',
           severity: 'blocking',
           status: 'open',
         }),
       ]),
+    );
+    expect(decisions.json().items).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'target:profile' })]),
     );
     expect(
       (
