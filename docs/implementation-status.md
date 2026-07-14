@@ -107,15 +107,15 @@ The deterministic V1 baseline through milestone 8 remains implemented. The Produ
 
 ## Current work
 
-- Publish the clean revamp branch and open the stacked pull request.
+- Collect hands-on product feedback from the published draft pull request.
 
 ## Remaining milestones
 
-1. Stacked pull request (`VERIFY_PR_URL`).
+1. Retarget [pull request #2](https://github.com/hemang-doshi/morphism/pull/2) to `main` after `codex/fix-ai-mapping-analysis` lands.
 
 ## Blockers
 
-No external implementation blocker is known. The canonical diff-focused security scan completed with full coverage and zero surviving reportable findings. Remaining work is branch publication and release handoff, not an unverified implementation claim.
+No external implementation blocker is known. The canonical diff-focused security scan completed with full coverage and zero surviving reportable findings. The clean branch is published and the stacked draft pull request is open.
 
 ## Baseline verification evidence (2026-07-10–11)
 

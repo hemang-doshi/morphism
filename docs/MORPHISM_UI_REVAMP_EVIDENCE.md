@@ -259,7 +259,7 @@ The API package typecheck and lint also passed after that remediation, and the f
 5. `/privacy` and `/settings/team` render compatibility aliases instead of HTTP redirects. Execution/audit redirects do not preserve planned type filters, and setup/source legacy routes land on Overview.
 6. Theme/density controls are available in the shell; there is no dedicated `/settings/preferences` page.
 7. The complete browser matrices were run before the last narrow cache/prefetch-only fix; the focused real-API/navigation smoke passed afterward, but the full matrices were not rerun.
-8. The final full browser matrices predate the narrow cache/prefetch-only fix, as noted above; final focused browser coverage passed afterward. Branch publication and the stacked pull request are tracked separately and are not product capabilities.
+8. The final full browser matrices predate the narrow cache/prefetch-only fix, as noted above; final focused browser coverage passed afterward. Branch publication and the stacked repository pull request are release mechanics, not product capabilities.
 
 ## Focused commit history
 
@@ -285,6 +285,6 @@ The final evidence synchronization is committed after this recorded source histo
 ## Pull request
 
 Intended initial base: `codex/fix-ai-mapping-analysis`, retarget to `main` after that base lands.
-Pull request URL: `VERIFY_PR_URL`.
+Pull request URL: [hemang-doshi/morphism#2](https://github.com/hemang-doshi/morphism/pull/2).
 
 No GitHub product integration is implied by this repository pull request; the shipped application itself does not create GitHub pull requests.

@@ -53,7 +53,7 @@ This document is the verification index for `MORPHISM_PRODUCT_SPEC_v0.1.md` and 
 - `/executions` and `/audit` redirect to `/activity` without preserving the planned `type` query filter.
 - legacy adapter setup/source routes currently land on Integration Overview rather than a state-resolved creation step or contextual source-contract panel.
 - the full browser matrices passed before the last narrow cache/prefetch-only fix; the focused final real-API/navigation smoke passed afterward, but the full matrices were not rerun.
-- the canonical diff-focused security scan completed with full coverage and zero surviving reportable findings; pull-request evidence remains pending (`VERIFY_PR_URL`).
+- the canonical diff-focused security scan completed with full coverage and zero surviving reportable findings; the stacked review is [pull request #2](https://github.com/hemang-doshi/morphism/pull/2).
 
 ## Original V1 PRD traceability
 
