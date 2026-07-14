@@ -935,7 +935,7 @@ export async function listIntegrationPresentationSnapshots(): Promise<Integratio
           (
             SELECT audit.created_at FROM audit_events audit
             WHERE audit.action='contract.exported' AND audit.subject_id=published.id
-            ORDER BY audit.rowid DESC LIMIT 1
+            ORDER BY audit.created_at DESC, audit.id DESC LIMIT 1
           ) last_exported_at
          FROM adapters a
          JOIN projects p ON p.id=a.project_id
