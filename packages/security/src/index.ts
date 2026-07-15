@@ -124,7 +124,7 @@ export function isSpreadsheetFormulaCell(value: string): boolean {
     if (!/\s/.test(character) && code >= 32 && code !== 127) break;
     index += 1;
   }
-  return '=+-@'.includes(value[index] ?? '');
+  return index < value.length && '=+-@'.includes(value[index]!);
 }
 
 const ENCRYPTION_MAGIC = Buffer.from('MRPHENC1', 'ascii');

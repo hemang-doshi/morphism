@@ -16,6 +16,34 @@ import { detectSensitiveValue } from '@morphism/security';
 import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 
+import {
+  integrationIntentInputSchema,
+  integrationIntentResponseSchema,
+  integrationRuleInputSchema,
+  materializeIntegrationRuleCandidate,
+  ruleInterpretationResponseSchema,
+  type IntegrationIntentInterpretation,
+  type IntegrationRuleInterpretation,
+} from './interpretation.js';
+
+export {
+  integrationEndpointKindSchema,
+  integrationIntentInputSchema,
+  integrationIntentResponseSchema,
+  integrationRuleCandidateSchema,
+  integrationRuleInputSchema,
+  interpretedEndpointDescriptorSchema,
+  materializeIntegrationRuleCandidate,
+  materializedIntegrationRuleSchema,
+  ruleInterpretationResponseSchema,
+} from './interpretation.js';
+export type {
+  IntegrationIntentInterpretation,
+  IntegrationRuleCandidate,
+  IntegrationRuleInterpretation,
+  MaterializedIntegrationRule,
+} from './interpretation.js';
+
 export type ProviderKind =
   | 'openai'
   | 'anthropic'
@@ -84,6 +112,18 @@ export type ProviderRuntimeOptions = {
   maxOutputTokens?: number;
   abortSignal?: AbortSignal;
 };
+
+export const interpretationProvenanceSchema = z
+  .object({
+    provider: z.enum(['openai', 'anthropic', 'gemini', 'mistral', 'openai_compatible']),
+    model: z.string().min(1).max(240),
+    promptTemplate: z.enum(['integration-intent-v1', 'integration-rule-v1']),
+    contextFingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    responseFingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  })
+  .strict();
+export type InterpretationProvenance = z.infer<typeof interpretationProvenanceSchema>;
+
 export class ProviderCapabilityError extends Error {
   constructor(
     message: string,
@@ -127,7 +167,30 @@ export const aiResponseSchema = z
       )
       .max(100),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.id))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'id'],
+        message: `Duplicate AI proposal id "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.target))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'target'],
+        message: `Duplicate AI proposal target "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(
+      value.clarifications,
+      (clarification) => clarification.id,
+    ))
+      context.addIssue({
+        code: 'custom',
+        path: ['clarifications', duplicate.index, 'id'],
+        message: `Duplicate AI clarification id "${duplicate.value}".`,
+      });
+  });
 export type AIResponse = z.infer<typeof aiResponseSchema>;
 
 // Every provider receives the same bounded semantic recipe. The recursive
@@ -199,7 +262,30 @@ const mappingRecipeResponseSchema = z
       )
       .max(100),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.id))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'id'],
+        message: `Duplicate AI proposal id "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(value.proposals, (proposal) => proposal.target))
+      context.addIssue({
+        code: 'custom',
+        path: ['proposals', duplicate.index, 'target'],
+        message: `Duplicate AI proposal target "${duplicate.value}".`,
+      });
+    for (const duplicate of duplicates(
+      value.clarifications,
+      (clarification) => clarification.id,
+    ))
+      context.addIssue({
+        code: 'custom',
+        path: ['clarifications', duplicate.index, 'id'],
+        message: `Duplicate AI clarification id "${duplicate.value}".`,
+      });
+  });
 type MappingRecipeResponse = z.infer<typeof mappingRecipeResponseSchema>;
 
 export async function resolveModelCapabilities(
@@ -267,6 +353,7 @@ export function preparePrivacyPreview(input: {
   config: ProviderConfig;
   sourceFields: ProfileFieldForAI[];
   targetFields: TargetField[];
+  businessContext?: { goal?: string; rules?: string[] } | undefined;
   excludedFields?: string[];
   excludedSamples?: Record<string, number[]>;
 }): PrivacyPreview {
@@ -319,6 +406,16 @@ export function preparePrivacyPreview(input: {
   const outboundPayload = {
     task: 'mapping_suggestions',
     promptTemplateVersion: 'mapping-v2',
+    ...(input.businessContext?.goal || input.businessContext?.rules?.length
+      ? {
+          context: {
+            ...(input.businessContext.goal ? { goal: input.businessContext.goal } : {}),
+            ...(input.businessContext.rules?.length
+              ? { rules: input.businessContext.rules }
+              : {}),
+          },
+        }
+      : {}),
     source: { fields },
     target: { fields: targetFields },
     rules: {
@@ -375,53 +472,98 @@ export function validateAIResponse(
   return parsed;
 }
 
-export function combineAIWithDeterministic(
-  response: AIResponse,
-  deterministic: HeuristicSuggestion[],
-): Array<{
+export type CombinedMappingProposal = {
   id: string;
   target: string;
   sources: string[];
   transform: TransformNode;
-  status: 'suggested' | 'needs_clarification' | 'invalid';
-  reversible: 'partial';
-  lossy: false;
+  status: 'approved' | 'suggested' | 'needs_clarification' | 'invalid';
+  locked?: true;
+  reversible: 'full' | 'partial' | 'none';
+  lossy: boolean;
   suggestion: {
     mapping_type: 'direct' | 'transformed' | 'composite';
     deterministic_score: number;
-    model_score: number;
+    model_score?: number;
     combined_confidence: number;
     evidence: string[];
     assumptions: string[];
     risks: string[];
-    human_approval_required: true;
+    human_approval_required: boolean;
   };
-}> {
-  return response.proposals.map((proposal) => {
-    const baseline = deterministic.find((item) => item.target === proposal.target);
+};
+
+function isSafeAutomaticTransform(transform: TransformNode): boolean {
+  return (
+    transform.op === 'identity' ||
+    transform.op === 'trim' ||
+    (transform.op === 'cast' && transform.to === 'string')
+  );
+}
+
+export function combineAIWithDeterministic(
+  response: AIResponse,
+  deterministic: HeuristicSuggestion[],
+): CombinedMappingProposal[] {
+  const providerByTarget = new Map(
+    response.proposals.map((proposal) => [proposal.target, proposal] as const),
+  );
+  const clarificationTargets = new Set(
+    response.clarifications.flatMap((clarification) => clarification.targets),
+  );
+
+  const combineProviderProposal = (
+    proposal: AIResponse['proposals'][number],
+    baseline: HeuristicSuggestion | undefined,
+  ): CombinedMappingProposal => {
+    const transform = proposal.transform as TransformNode;
     const deterministicScore = baseline?.deterministicScore ?? 0;
     const deterministicDisagrees =
       Boolean(baseline) &&
       (baseline!.sources.length !== proposal.sources.length ||
         baseline!.sources.some((source) => !proposal.sources.includes(source)));
+    const aiResolvesDeterministicAmbiguity =
+      proposal.modelConfidence >= 0.9 &&
+      !proposal.clarificationQuestion &&
+      proposal.assumptions.length === 0 &&
+      isSafeAutomaticTransform(transform) &&
+      !proposal.risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
+    const disagreementRequiresReview =
+      deterministicDisagrees && !aiResolvesDeterministicAmbiguity;
     const risks = [
       ...proposal.risks,
-      ...(deterministicDisagrees
+      ...(disagreementRequiresReview
         ? ['AI source selection disagrees with the deterministic candidate; human review is required.']
         : []),
     ];
-    const combined =
-      Math.round((deterministicScore * 0.8 + proposal.modelConfidence * 0.2) * 1000) / 1000;
+    const combinedWeight = baseline
+      ? baseline.confidenceState === 'clarification'
+        ? deterministicScore * 0.35 + proposal.modelConfidence * 0.65
+        : deterministicScore * 0.8 + proposal.modelConfidence * 0.2
+      : proposal.modelConfidence;
+    const combined = Math.round(combinedWeight * 1000) / 1000;
     const ambiguous =
       Boolean(proposal.clarificationQuestion) ||
-      deterministicDisagrees || risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
-    const transform = proposal.transform as TransformNode;
+      disagreementRequiresReview ||
+      risks.some((risk) => /ambig|conflict|unknown|disagree/i.test(risk));
+    const autoResolved =
+      !ambiguous &&
+      (combined >= 0.8 || proposal.modelConfidence >= 0.95) &&
+      proposal.modelConfidence >= 0.9 &&
+      proposal.assumptions.length === 0 &&
+      risks.length === 0 &&
+      isSafeAutomaticTransform(transform);
     return {
       id: proposal.id,
       target: proposal.target,
       sources: proposal.sources,
       transform,
-      status: combined < 0.7 || ambiguous ? 'needs_clarification' : 'suggested',
+      status: autoResolved
+        ? 'approved'
+        : combined < 0.7 || ambiguous
+          ? 'needs_clarification'
+          : 'suggested',
+      ...(autoResolved ? { locked: true as const } : {}),
       reversible: 'partial',
       lossy: false,
       suggestion: {
@@ -437,10 +579,58 @@ export function combineAIWithDeterministic(
         evidence: proposal.evidence,
         assumptions: proposal.assumptions,
         risks,
-        human_approval_required: true,
+        human_approval_required: !autoResolved,
+      },
+    };
+  };
+
+  const combined: CombinedMappingProposal[] = deterministic.map((baseline) => {
+    const providerProposal = providerByTarget.get(baseline.target);
+    if (providerProposal) return combineProviderProposal(providerProposal, baseline);
+
+    const providerRequestedClarification = clarificationTargets.has(baseline.target);
+    const risks = [
+      ...baseline.risks,
+      ...(providerRequestedClarification
+        ? ['AI requested clarification for this target; human review is required.']
+        : []),
+    ];
+    const approved = baseline.autoApprovable && !providerRequestedClarification;
+    const status = approved
+      ? ('approved' as const)
+      : baseline.confidenceState === 'invalid'
+        ? ('invalid' as const)
+        : providerRequestedClarification ||
+            baseline.confidenceState === 'clarification' ||
+            baseline.confidenceState === 'unmapped'
+          ? ('needs_clarification' as const)
+          : ('suggested' as const);
+    return {
+      id: baseline.id,
+      target: baseline.target,
+      sources: baseline.sources,
+      transform: baseline.transform,
+      status,
+      ...(approved ? { locked: true as const } : {}),
+      reversible: baseline.reversible,
+      lossy: baseline.lossy,
+      suggestion: {
+        mapping_type: baseline.mappingType,
+        deterministic_score: baseline.deterministicScore,
+        combined_confidence: baseline.combinedConfidence,
+        evidence: baseline.evidence,
+        assumptions: baseline.assumptions,
+        risks,
+        human_approval_required: !approved,
       },
     };
   });
+
+  for (const proposal of response.proposals) {
+    if (!deterministic.some((baseline) => baseline.target === proposal.target))
+      combined.push(combineProviderProposal(proposal, undefined));
+  }
+  return combined;
 }
 
 export async function runMappingAI(input: {
@@ -462,7 +652,7 @@ export async function runMappingAI(input: {
     throw new Error('Privacy Preview fingerprint no longer matches the outbound payload.');
   const model = input.model ?? (await createProviderModel(input.config, input.secret));
   const system =
-    'You propose only safe Morphism semantic mapping recipes. Never approve, publish, execute, reveal secrets, or invent source/target fields. Return one JSON object with exactly `proposals` and `clarifications`, with no Markdown. Every proposal must use exact source field names and target paths from the context. `sources` contains one to three candidates with a role of primary, tax, rate, or component and a short semantic explanation. Use intent direct, normalize_text, cast, parse_date, arithmetic, or currency_amount. Use operation none, trim, uppercase, lowercase, title_case, cast_string, cast_integer, cast_decimal, or cast_boolean. An explicit source whose semantic meaning matches the target always wins over a derivation: map an available subtotal, tax, total, net, gross, billing, shipping, pickup, or delivery field directly. Use arithmetic only when no explicitly matching source exists. For currency_amount, choose an already semantically matching net or gross source; when an explicit matching NET or GROSS field exists, use that direct field instead of deriving it from other monetary fields. If tax treatment is uncertain, omit the proposal and add a clarification. Use empty dateFormats except parse_date. Never invent an unsupported conversion.';
+    'You propose only safe Morphism semantic mapping recipes. Never approve, publish, execute, reveal secrets, or invent source/target fields. Return one JSON object with exactly `proposals` and `clarifications`, with no Markdown. Evaluate every target path exactly once: return either one proposal or one clarification for it. Ask a human only when the supplied field metadata and business context are genuinely insufficient or conflicting; do not ask merely because deterministic name matching could be ambiguous. Every proposal must use exact source field names and target paths from the context. `sources` contains one to three candidates with a role of primary, tax, rate, or component and a short semantic explanation. Use intent direct, normalize_text, cast, parse_date, arithmetic, or currency_amount. Use operation none, trim, uppercase, lowercase, title_case, cast_string, cast_integer, cast_decimal, or cast_boolean. An explicit source whose semantic meaning matches the target always wins over a derivation: map an available subtotal, tax, total, net, gross, billing, shipping, pickup, or delivery field directly. Business context rules override weaker name similarity when they explicitly identify canonical or historical fields. Use arithmetic only when no explicitly matching source exists. For currency_amount, choose an already semantically matching net or gross source; when an explicit matching NET or GROSS field exists, use that direct field instead of deriving it from other monetary fields. If tax treatment is uncertain, omit the proposal and add a clarification. Use empty dateFormats except parse_date. Never invent an unsupported conversion.';
   const result = await generateText({
     model,
     output: Output.object({ schema: mappingRecipeResponseSchema }),
@@ -494,6 +684,133 @@ export async function runMappingAI(input: {
       outputTokens: tokenNumber(result.usage.outputTokens),
     },
     responseFingerprint: fingerprint(stableStringify(response)),
+  };
+}
+
+export async function interpretIntegrationIntent(input: {
+  config: ProviderConfig;
+  secret: string;
+  goal: string;
+  model?: LanguageModel;
+  runtime?: ProviderRuntimeOptions;
+}): Promise<{
+  interpretation: IntegrationIntentInterpretation;
+  usage: { inputTokens: number; outputTokens: number };
+  provenance: InterpretationProvenance;
+}> {
+  const request = integrationIntentInputSchema.parse({ goal: input.goal });
+  if (
+    detectSensitiveValue(request.goal, 'integration goal').some(
+      (detection) => detection.blocksExternalTransmission,
+    )
+  )
+    throw new Error('Integration goal contains a credential or secret and cannot be sent.');
+
+  const context = { goal: request.goal };
+  const serializedContext = stableStringify(context);
+  const model = input.model ?? (await createProviderModel(input.config, input.secret));
+  const result = await generateText({
+    model,
+    output: Output.object({
+      schema: integrationIntentResponseSchema,
+      name: 'morphism_integration_intent',
+      description: 'A bounded Integration name, purpose, and source/destination description.',
+    }),
+    system:
+      'Describe one Morphism Integration from the supplied goal. Return conclusions only, never hidden reasoning, chain-of-thought, credentials, contract contents, or invented connector capability. Use only the allowed endpoint kinds. Keep assumptions explicit and ask a clarification when the goal does not establish a consequential detail.',
+    prompt: serializedContext,
+    temperature: 0,
+    maxOutputTokens: boundedOutputTokens(input.runtime?.maxOutputTokens, 700, 900),
+    ...mappingProviderOptions(input.config),
+    maxRetries: 0,
+    abortSignal: input.runtime?.abortSignal ?? AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS),
+  });
+  const interpretation = integrationIntentResponseSchema.parse(result.output);
+  return {
+    interpretation,
+    usage: {
+      inputTokens: tokenNumber(result.usage.inputTokens),
+      outputTokens: tokenNumber(result.usage.outputTokens),
+    },
+    provenance: interpretationProvenanceSchema.parse({
+      provider: input.config.provider,
+      model: input.config.model,
+      promptTemplate: 'integration-intent-v1',
+      contextFingerprint: fingerprint(serializedContext),
+      responseFingerprint: fingerprint(stableStringify(interpretation)),
+    }),
+  };
+}
+
+export async function interpretIntegrationRule(input: {
+  config: ProviderConfig;
+  secret: string;
+  text: string;
+  model?: LanguageModel;
+  runtime?: ProviderRuntimeOptions;
+}): Promise<{
+  interpretation: IntegrationRuleInterpretation;
+  usage: { inputTokens: number; outputTokens: number };
+  provenance: InterpretationProvenance;
+}> {
+  const request = integrationRuleInputSchema.parse({ text: input.text });
+  if (
+    detectSensitiveValue(request.text, 'integration rule').some(
+      (detection) => detection.blocksExternalTransmission,
+    )
+  )
+    throw new Error('Integration rule contains a credential or secret and cannot be sent.');
+
+  const context = { rule: request.text };
+  const serializedContext = stableStringify(context);
+  const model = input.model ?? (await createProviderModel(input.config, input.secret));
+  const result = await generateText({
+    model,
+    output: Output.object({
+      schema: ruleInterpretationResponseSchema,
+      name: 'morphism_integration_rule',
+      description: 'A closed Morphism transform or validation recipe with confirmation state.',
+    }),
+    system:
+      'Interpret one natural-language Morphism rule. Return conclusions only, never hidden reasoning, chain-of-thought, executable code, regex, provider data, or unsupported operations. Use exactly one allowed candidate. If any field, timezone, format, threshold, enum, or business meaning is consequentially ambiguous, return needs_confirmation with the safest valid closed candidate and one concrete question. Never activate or approve the rule.',
+    prompt: serializedContext,
+    temperature: 0,
+    maxOutputTokens: boundedOutputTokens(input.runtime?.maxOutputTokens, 900, 1_200),
+    ...mappingProviderOptions(input.config),
+    maxRetries: 0,
+    abortSignal: input.runtime?.abortSignal ?? AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS),
+  });
+  const response = ruleInterpretationResponseSchema.parse(result.output);
+  const structured = materializeIntegrationRuleCandidate(response.candidate);
+  const interpretation: IntegrationRuleInterpretation =
+    response.status === 'ready'
+      ? {
+          status: 'ready',
+          structured,
+          confidence: response.confidence,
+          assumptions: response.assumptions,
+          question: null,
+        }
+      : {
+          status: 'needs_confirmation',
+          structured,
+          confidence: response.confidence,
+          assumptions: response.assumptions,
+          question: response.question,
+        };
+  return {
+    interpretation,
+    usage: {
+      inputTokens: tokenNumber(result.usage.inputTokens),
+      outputTokens: tokenNumber(result.usage.outputTokens),
+    },
+    provenance: interpretationProvenanceSchema.parse({
+      provider: input.config.provider,
+      model: input.config.model,
+      promptTemplate: 'integration-rule-v1',
+      contextFingerprint: fingerprint(serializedContext),
+      responseFingerprint: fingerprint(stableStringify(interpretation)),
+    }),
   };
 }
 
@@ -570,9 +887,10 @@ export function materializeMappingRecipeResponse(
   sourceNames: Set<string>,
   targetNames: Set<string>,
 ): AIResponse {
-  const clarifications = [...response.clarifications];
+  const parsed = mappingRecipeResponseSchema.parse(response);
+  const clarifications = [...parsed.clarifications];
   return {
-    proposals: response.proposals.flatMap((proposal) => {
+    proposals: parsed.proposals.flatMap((proposal) => {
       try {
         const sources = proposal.sources.map((source) => source.field);
         if (!targetNames.has(proposal.target))
@@ -608,6 +926,20 @@ export function materializeMappingRecipeResponse(
   };
 }
 
+function duplicates<T>(
+  items: T[],
+  valueOf: (item: T) => string,
+): Array<{ index: number; value: string }> {
+  const seen = new Set<string>();
+  const repeated: Array<{ index: number; value: string }> = [];
+  items.forEach((item, index) => {
+    const value = valueOf(item);
+    if (seen.has(value)) repeated.push({ index, value });
+    else seen.add(value);
+  });
+  return repeated;
+}
+
 function mappingRecipeTransform(
   proposal: MappingRecipeResponse['proposals'][number],
 ): TransformNode {
@@ -615,16 +947,31 @@ function mappingRecipeTransform(
   if (!primary) throw new Error('a primary source is required');
   const field: TransformNode = { op: 'field', name: primary };
   if (proposal.intent === 'direct' || proposal.intent === 'currency_amount') {
-    if (proposal.operation !== 'none') throw new Error('the selected semantic intent is inconsistent');
     if (proposal.intent === 'currency_amount') {
+      if (proposal.operation !== 'none')
+        throw new Error('the selected semantic intent is inconsistent');
       if (proposal.sources.length !== 1)
         throw new Error('currency mapping must use one semantically matching source');
       const expected = currencyTreatment(proposal.target);
       const described = `${primary} ${proposal.sources[0]?.semantic ?? ''}`.toLowerCase();
       if (expected && !described.includes(expected))
         throw new Error(`the source does not establish that it is ${expected}`);
+      return { op: 'identity', input: field };
     }
-    return { op: 'identity', input: field };
+    if (proposal.operation === 'none') return { op: 'identity', input: field };
+    if (['trim', 'uppercase', 'lowercase', 'title_case'].includes(proposal.operation))
+      return {
+        op: proposal.operation as 'trim' | 'uppercase' | 'lowercase' | 'title_case',
+        input: field,
+      };
+    const directCast = proposal.operation.replace(/^cast_/, '');
+    if (['string', 'integer', 'decimal', 'boolean'].includes(directCast))
+      return {
+        op: 'cast',
+        input: field,
+        to: directCast as 'string' | 'integer' | 'decimal' | 'boolean',
+      };
+    throw new Error('the selected semantic intent is inconsistent');
   }
   if (proposal.intent === 'normalize_text') {
     if (!['trim', 'uppercase', 'lowercase', 'title_case'].includes(proposal.operation))
@@ -769,6 +1116,12 @@ function tokenNumber(value: unknown): number {
   if (value && typeof value === 'object' && 'total' in value && typeof value.total === 'number')
     return value.total;
   return 0;
+}
+
+function boundedOutputTokens(requested: number | undefined, fallback: number, maximum: number): number {
+  if (requested === undefined) return fallback;
+  if (!Number.isFinite(requested)) return fallback;
+  return Math.min(maximum, Math.max(64, Math.floor(requested)));
 }
 
 function sampleTypeToken(value: unknown, inferredType: string): string {

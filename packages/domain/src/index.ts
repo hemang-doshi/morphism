@@ -8,3 +8,5 @@ export type HealthStatus = {
   version: string;
   timestamp: string;
 };
+
+export * from './integration.js';

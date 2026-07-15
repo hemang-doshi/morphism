@@ -1,15 +1,22 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
+import { useState, type FormEvent } from 'react';
 
 import { api } from '../lib/api';
-import { ThemeToggle } from '../theme-toggle';
+import { Button } from '@/components/ui/button';
+import { PreferencesControls } from '@/features/preferences/preferences-controls';
+import { MorphismMark } from '@/features/shell/morphism-mark';
+import { ProductProviders } from '@/features/shell/product-providers';
+
+import styles from './login.module.css';
+import { safeNextPath } from './next';
 
 export default function LoginPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const router = useRouter();
+
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -20,50 +27,70 @@ export default function LoginPage() {
         method: 'POST',
         body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
       });
-      router.push('/dashboard');
+      const requestedNext = safeNextPath(new URLSearchParams(window.location.search).get('next'));
+      if (requestedNext) {
+        router.replace(requestedNext);
+      } else {
+        const onboarding = await api<{ nextRoute: string }>('/api/v1/onboarding/status');
+        router.replace(safeNextPath(onboarding.nextRoute) ?? '/integrations');
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Sign in failed.');
     } finally {
       setBusy(false);
     }
   }
+
   return (
-    <main className="login-shell">
-      <header>
-        <a className="brand" href="/">
-          <span className="brand-mark">
-            <i />
-            <i />
-            <i />
-          </span>
-          <span>Morphism</span>
-        </a>
-        <ThemeToggle />
-      </header>
-      <form className="login-card" onSubmit={(event) => void login(event)}>
-        <p className="eyebrow">Team workspace</p>
-        <h1>Sign in locally</h1>
-        <p>
-          Your password and session stay on this machine. Personal mode does not require sign in.
-        </p>
-        {error && <div className="inline-error">{error}</div>}
-        <label>
-          Email
-          <input name="email" type="email" required autoComplete="username" />
-        </label>
-        <label>
-          Password
-          <input
-            name="password"
-            type="password"
-            minLength={12}
-            required
-            autoComplete="current-password"
-          />
-        </label>
-        <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-        <a href="/settings/team">Return to team settings</a>
-      </form>
-    </main>
+    <ProductProviders>
+      <main className={styles.shell}>
+        <header className={styles.header}>
+          <a aria-label="Morphism home" className={styles.brand} href="/">
+            <MorphismMark />
+            <span>Morphism</span>
+          </a>
+          <PreferencesControls collapsed />
+        </header>
+        <form className={styles.card} onSubmit={(event) => void login(event)}>
+          <p className={styles.eyebrow}>Team workspace</p>
+          <h1>Sign in locally</h1>
+          <p className={styles.description}>
+            Your password and session stay on this machine. Personal mode does not require sign in.
+          </p>
+          {error ? (
+            <p className={styles.alert} role="alert">
+              {error}
+            </p>
+          ) : null}
+          <label className={styles.field}>
+            Email
+            <input
+              autoComplete="username"
+              className={styles.control}
+              name="email"
+              required
+              type="email"
+            />
+          </label>
+          <label className={styles.field}>
+            Password
+            <input
+              autoComplete="current-password"
+              className={styles.control}
+              minLength={12}
+              name="password"
+              required
+              type="password"
+            />
+          </label>
+          <Button disabled={busy} type="submit">
+            {busy ? 'Signing in…' : 'Sign in'}
+          </Button>
+          <a className={styles.returnLink} href="/settings/workspace">
+            Return to workspace settings
+          </a>
+        </form>
+      </main>
+    </ProductProviders>
   );
 }

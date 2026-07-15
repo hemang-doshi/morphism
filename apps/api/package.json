@@ -16,10 +16,10 @@
     "@fastify/cors": "latest",
     "@fastify/multipart": "latest",
     "@fastify/swagger": "latest",
+    "@morphism/compiler": "workspace:*",
+    "@morphism/contract": "workspace:*",
     "@morphism/database": "workspace:*",
     "@morphism/domain": "workspace:*",
-    "@morphism/contract": "workspace:*",
-    "@morphism/compiler": "workspace:*",
     "@morphism/governance": "workspace:*",
     "@morphism/matcher": "workspace:*",
     "@morphism/parsers": "workspace:*",
@@ -27,6 +27,7 @@
     "@morphism/provider-sdk": "workspace:*",
     "@morphism/schema": "workspace:*",
     "@morphism/security": "workspace:*",
-    "fastify": "latest"
+    "fastify": "latest",
+    "jszip": "3.10.1"
   }
 }

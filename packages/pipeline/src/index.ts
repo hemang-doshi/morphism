@@ -228,6 +228,7 @@ export function runTestBench(
       ...(missing.length ? { actual: missing } : {}),
     },
   ];
+  const usesSampledPreview = config.fixtures.length === 0 && fallbackRows.length > 0;
   const fixtures = config.fixtures.length
     ? config.fixtures
     : fallbackRows.length
@@ -237,7 +238,7 @@ export function runTestBench(
             name: 'Sampled preview',
             input: fallbackRows.slice(0, 10).map((row) => row.values),
             origin: 'generated' as const,
-            accepted: false,
+            accepted: true,
           },
         ]
       : [];
@@ -314,6 +315,9 @@ export function runTestBench(
         : 'A blocking reconciliation failed.',
       actual: rec,
     });
+    // Profile samples are transient smoke-test input, not a persisted golden fixture.
+    // Only explicitly configured fixtures can enter the expected-output acceptance flow.
+    if (usesSampledPreview) continue;
     if (!fixture.expected)
       results.push({
         id: `${fixture.id}_golden`,

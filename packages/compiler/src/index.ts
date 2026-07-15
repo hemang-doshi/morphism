@@ -120,14 +120,36 @@ if (invoked) {
     );
     files.push(text('reports/latest-validation.html', renderExecutionReport(contract, result)));
   }
+  assertUniqueBundlePaths(files);
   return files;
 }
 
 export function writeAdapterBundle(directory: string, files: BundleFile[]): void {
+  assertUniqueBundlePaths(files);
   for (const file of files) {
     const path = resolve(directory, file.path);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, file.contents, { mode: 0o600 });
+  }
+}
+
+function assertUniqueBundlePaths(files: BundleFile[]): void {
+  const exact = new Set<string>();
+  const unicodeNormalized = new Set<string>();
+  const caseFolded = new Set<string>();
+  for (const file of files) {
+    if (exact.has(file.path)) throw new Error(`Duplicate package path "${file.path}".`);
+    exact.add(file.path);
+
+    const normalized = file.path.normalize('NFC');
+    if (unicodeNormalized.has(normalized))
+      throw new Error(`Unicode-normalized package path collision at "${file.path}".`);
+    unicodeNormalized.add(normalized);
+
+    const folded = normalized.normalize('NFKC').toLocaleLowerCase('en-US');
+    if (caseFolded.has(folded))
+      throw new Error(`Case-folded package path collision at "${file.path}".`);
+    caseFolded.add(folded);
   }
 }
 

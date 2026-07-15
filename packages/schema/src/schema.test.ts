@@ -12,4 +12,20 @@ describe('target schema normalization', () => {
     const built = buildTargetFromFields([{ path: 'pricing.amount', type: 'decimal', required: true, nullable: false, minimum: 0, privacy: 'financial' }]);
     expect(built.fields).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'pricing.amount', privacy: 'financial' })]));
   });
+  it('rejects recursive local references with a typed schema error', () => {
+    const recursive = {
+      type: 'object',
+      properties: { node: { $ref: '#/$defs/node' } },
+      $defs: {
+        node: {
+          type: 'object',
+          properties: { child: { $ref: '#/$defs/node' } },
+        },
+      },
+    };
+
+    expect(() => importJsonSchema(recursive)).toThrow(
+      expect.objectContaining({ code: 'CYCLIC_SCHEMA_UNSUPPORTED' }),
+    );
+  });
 });

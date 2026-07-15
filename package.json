@@ -18,6 +18,10 @@
     "typecheck": "turbo typecheck && tsc -p tsconfig.scripts.json --noEmit",
     "lint": "eslint scripts examples/supplier-catalogue/generate.ts && turbo lint",
     "test": "turbo test",
+    "test:ui": "pnpm --filter @morphism/web test:ui",
+    "test:e2e": "pnpm --filter @morphism/web test:e2e",
+    "test:a11y": "pnpm --filter @morphism/web test:a11y",
+    "test:visual": "pnpm --filter @morphism/web test:visual",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "clean": "turbo clean"
   },

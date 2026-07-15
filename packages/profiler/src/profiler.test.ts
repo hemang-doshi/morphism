@@ -34,4 +34,29 @@ describe('source profiler', () => {
     const profile = profileDataset(dataset, { value: { type: 'string', sensitiveKinds: ['government_id'], neverShareable: true } });
     expect(profile.fields[0]).toMatchObject({ inferredType: 'string', sensitiveKinds: ['government_id'], neverShareable: true });
   });
+
+  it('never persists raw common values for sensitive or never-shareable fields', async () => {
+    const dataset = await parseSource(
+      Buffer.from(
+        JSON.stringify([
+          { email: 'person@example.com', private_note: 'launch-codename' },
+          { email: 'person@example.com', private_note: 'launch-codename' },
+        ]),
+      ),
+      { fileName: 'source.json', mimeType: 'application/json' },
+    );
+
+    const profile = profileDataset(dataset, {
+      private_note: { neverShareable: true },
+    });
+
+    expect(profile.fields.find((field) => field.name === 'email')?.commonValues).toEqual([
+      { value: '<EMAIL>', count: 2 },
+    ]);
+    expect(profile.fields.find((field) => field.name === 'private_note')?.commonValues).toEqual([
+      { value: '<REDACTED>', count: 2 },
+    ]);
+    expect(JSON.stringify(profile)).not.toContain('person@example.com');
+    expect(JSON.stringify(profile)).not.toContain('launch-codename');
+  });
 });

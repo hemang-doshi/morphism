@@ -1,0 +1,121 @@
+.shell {
+  display: grid;
+  min-height: 100vh;
+  grid-template-rows: auto 1fr;
+  color: var(--foreground);
+  background:
+    radial-gradient(
+      circle at 18% 8%,
+      color-mix(in oklch, var(--compiler) 12%, transparent),
+      transparent 32rem
+    ),
+    var(--background);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: clamp(1rem, 3vw, 1.5rem) clamp(1rem, 4vw, 2rem);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--foreground);
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.card {
+  display: grid;
+  align-self: center;
+  justify-self: center;
+  width: min(27.5rem, calc(100vw - 2rem));
+  gap: 1rem;
+  padding: clamp(1.5rem, 5vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 0.6rem);
+  background: var(--card);
+  box-shadow: var(--shadow-elevated);
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--compiler);
+  font: 650 0.7rem/1 var(--font-geist-mono), monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.card h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 7vw, 2.2rem);
+  letter-spacing: -0.04em;
+}
+
+.description {
+  margin: 0;
+  color: var(--muted-foreground);
+  line-height: 1.55;
+}
+
+.field {
+  display: grid;
+  gap: 0.4rem;
+  color: var(--foreground);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.control {
+  min-height: var(--density-control);
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  color: var(--foreground);
+  background: var(--background);
+}
+
+.control:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 18%, transparent);
+}
+
+.alert {
+  margin: 0;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid color-mix(in oklch, var(--destructive) 36%, var(--border));
+  border-radius: var(--radius);
+  color: var(--destructive-foreground);
+  background: var(--destructive-subtle);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.returnLink {
+  color: var(--muted-foreground);
+  font-size: 0.78rem;
+  text-align: center;
+  text-decoration: none;
+}
+
+.returnLink:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+@media (max-width: 32rem) {
+  .header {
+    align-items: flex-start;
+  }
+
+  .card {
+    align-self: start;
+    margin-top: 8vh;
+  }
+}

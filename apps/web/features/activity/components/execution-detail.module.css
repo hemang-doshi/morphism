@@ -1,0 +1,163 @@
+.page {
+  display: grid;
+  gap: 1rem;
+  width: min(100%, 76rem);
+  padding: clamp(1rem, 3vw, 2rem);
+  margin: 0 auto;
+}
+
+.header,
+.dangerZone {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.header p,
+.header h1,
+.header span,
+.dangerZone h2,
+.dangerZone p,
+.card h2,
+.card p {
+  margin-block-start: 0;
+}
+
+.header p {
+  color: var(--compiler);
+  font: 650 0.72rem/1 var(--font-geist-mono), monospace;
+}
+
+.header h1 {
+  margin-block-end: 0.5rem;
+  font-size: clamp(1.75rem, 4vw, 2.5rem);
+  letter-spacing: -0.04em;
+}
+
+.header span,
+.card p,
+.dangerZone p {
+  color: var(--muted-foreground);
+}
+
+.status {
+  display: grid;
+  justify-items: end;
+  gap: 0.5rem;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.metrics article,
+.card,
+.dangerZone {
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  box-shadow: var(--shadow-surface);
+}
+
+.metrics article {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.metrics span,
+.card dt {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+}
+
+.metrics strong {
+  font-size: 1.5rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 0.6fr);
+  gap: 1rem;
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+}
+
+.card dl {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.card dl div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.card dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.notice,
+.error {
+  margin: 0;
+  padding: 0.75rem;
+  border-radius: var(--radius-lg);
+}
+
+.notice {
+  color: var(--success-foreground);
+  background: var(--success-subtle);
+}
+
+.error {
+  color: var(--destructive-foreground);
+  background: var(--destructive-subtle);
+}
+
+.dangerZone {
+  border-color: color-mix(in oklch, var(--destructive) 28%, var(--border));
+}
+
+@media (max-width: 50rem) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 34rem) {
+  .header,
+  .dangerZone {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .status {
+    justify-items: start;
+  }
+
+  .dangerZone button,
+  .artifacts a {
+    width: 100%;
+  }
+}

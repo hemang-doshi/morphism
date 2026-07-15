@@ -1,10 +1,18 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { ExternalCallPreview } from '@morphism/domain';
+import { ChevronDown, ChevronUp, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+
 import { api } from '../lib/api';
-import { WorkspaceNav } from '../workspace-nav';
+import { Button } from '@/components/ui/button';
+import { SettingsSectionNav } from '@/features/settings/settings-section-nav';
+import { ExternalCallConfirmation } from '@/features/shared/components/external-call-confirmation';
+import { ProductProviders } from '@/features/shell/product-providers';
+import { ProductShell } from '@/features/shell/product-shell';
+
 import { providerPayload, type ProviderKind } from './provider-form';
+import styles from './settings-pages.module.css';
 
 type Provider = {
   id: string;
@@ -37,6 +45,12 @@ export default function ProviderSettings() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [pendingTest, setPendingTest] = useState<{
+    providerId: string;
+    preview: ExternalCallPreview;
+  } | null>(null);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+
   const load = () =>
     Promise.all([
       api<Provider[]>('/api/v1/ai/providers'),
@@ -44,12 +58,27 @@ export default function ProviderSettings() {
     ]).then(([items, status]) => {
       setProviders(items);
       setSecurity(status);
+      setLoadState('ready');
     });
+
   useEffect(() => {
-    void load().catch((reason) =>
-      setError(reason instanceof Error ? reason.message : 'Settings unavailable.'),
-    );
+    void load().catch((reason) => {
+      setLoadState('error');
+      setError(reason instanceof Error ? reason.message : 'Settings unavailable.');
+    });
   }, []);
+
+  async function retryLoad() {
+    setLoadState('loading');
+    setError('');
+    try {
+      await load();
+    } catch (reason) {
+      setLoadState('error');
+      setError(reason instanceof Error ? reason.message : 'Settings unavailable.');
+    }
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -71,240 +100,384 @@ export default function ProviderSettings() {
       setBusy(false);
     }
   }
+
   async function remove(id: string) {
-    await api(`/api/v1/ai/providers/${id}`, { method: 'DELETE' });
-    await load();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await api(`/api/v1/ai/providers/${id}`, { method: 'DELETE' });
+      setNotice('Provider removed.');
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Provider could not be removed.');
+    } finally {
+      setBusy(false);
+    }
   }
+
   async function testConnection(id: string) {
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      await api(`/api/v1/ai/providers/${id}/test`, { method: 'POST' });
-      setNotice('Connection validated. No project data was sent.');
+      const preview = await api<ExternalCallPreview>(
+        `/api/v1/ai/providers/${id}/test-preview`,
+        { method: 'POST' },
+      );
+      setPendingTest({ providerId: id, preview });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Connection preview failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmConnectionTest(confirmationToken: string) {
+    if (!pendingTest) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api(`/api/v1/ai/providers/${pendingTest.providerId}/test`, {
+        method: 'POST',
+        body: JSON.stringify({ confirmationToken }),
+      });
+      setPendingTest(null);
+      setNotice('Connection validated. No Integration data was sent.');
+      await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Connection test failed.');
     } finally {
       setBusy(false);
     }
   }
+
   return (
-    <main className="workspace-shell">
-      <WorkspaceNav active="settings" />
-      <section className="workspace control-page">
-        <header className="workspace-header">
-          <div>
-            <p className="eyebrow">Local control plane</p>
-            <h1>AI provider settings</h1>
-            <p>
-              Bring your own key. Morphism sends nothing until you approve a per-request Privacy
-              Preview.
-            </p>
-          </div>
-          <div className="actions">
-            <a className="button secondary" href="/settings/team">
-              Team & roles
-            </a>
-            <a className="button secondary" href="/audit">
-              Audit timeline
-            </a>
-          </div>
-        </header>
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-            <button onClick={() => setError('')}>×</button>
-          </div>
-        )}
-        {notice && (
-          <div className="inline-success" role="status">
-            {notice}
-          </div>
-        )}
-        <section className="security-banner">
-          <span className={security.retentionAvailable ? 'secure-dot' : 'warning-dot'} />
-          <div>
-            <strong>
-              {security.retentionAvailable
-                ? 'Encrypted persistence available'
-                : 'Ephemeral key mode'}
-            </strong>
-            <p>
-              {security.retentionAvailable
-                ? 'MORPHISM_MASTER_KEY is configured. You may encrypt provider keys at rest.'
-                : 'No MORPHISM_MASTER_KEY is configured. Provider keys remain in server memory and do not survive restart.'}
-            </p>
-          </div>
-        </section>
-        <div className="control-grid">
-          <form className="settings-card" onSubmit={(event) => void save(event)}>
-            <div>
-              <p className="eyebrow">Add configuration</p>
-              <h2>Provider boundary</h2>
+    <ProductProviders>
+      <ProductShell>
+        <section className={styles.page}>
+          <SettingsSectionNav current="providers" />
+          <header className={styles.header}>
+            <div className={styles.headerCopy}>
+              <p className={styles.eyebrow}>Local control plane</p>
+              <h1>AI provider settings</h1>
+              <p>
+                Bring your own key. Morphism sends nothing until you approve a per-request Privacy
+                Preview.
+              </p>
             </div>
-            <label>
-              Provider
-              <select
-                value={provider}
-                onChange={(event) => setProvider(event.target.value as ProviderKind)}
-              >
-                {Object.keys(defaults).map((item) => (
-                  <option value={item} key={item}>
-                    {item.replaceAll('_', ' ')}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Model
-              <input
-                name="model"
-                required
-                defaultValue={defaults[provider]}
-                key={provider}
-                autoComplete="off"
-              />
-            </label>
-            {provider === 'openai_compatible' && (
-              <>
-                <label>
-                  Exact base URL
-                  <input
-                    name="endpoint"
-                    type="url"
-                    required
-                    placeholder="http://127.0.0.1:11434/v1"
-                  />
-                </label>
-                <label className="check-row">
-                  <input name="customEndpointAcknowledged" type="checkbox" required /> I trust this
-                  exact endpoint. Remote endpoints must use HTTPS; private-network targets are
-                  blocked.
-                </label>
-              </>
-            )}
-            <label>
-              API key
-              <input
-                name="apiKey"
-                type="password"
-                required
-                autoComplete="new-password"
-                placeholder="Submitted once to the local API"
-              />
-            </label>
-            <label className="check-row">
-              <input name="persistSecret" type="checkbox" disabled={!security.retentionAvailable} />{' '}
-              Encrypt and persist this key{' '}
-              {security.retentionAvailable ? '' : '(master key required)'}
-            </label>
-            <label className="check-row consent">
-              <input name="privacyAcknowledged" type="checkbox" required /> I understand schema
-              metadata and masked samples may be sent only after I approve each Privacy Preview.
-            </label>
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => setAdvanced((value) => !value)}
-              aria-expanded={advanced}
-            >
-              Advanced {advanced ? '−' : '+'}
-            </button>
-            {advanced && (
-              <div className="advanced-grid">
-                <label>
-                  Input $ / 1M tokens
-                  <input name="inputPricePerMillion" type="number" min="0" step="0.0001" />
-                </label>
-                <label>
-                  Output $ / 1M tokens
-                  <input name="outputPricePerMillion" type="number" min="0" step="0.0001" />
-                </label>
-                <label>
-                  Organisation ID
-                  <input name="organisationId" />
-                </label>
-                <label>
-                  Project ID
-                  <input name="projectId" />
-                </label>
-              </div>
-            )}
-            <label>
-              Provider retention warning
-              <textarea
-                name="retentionWarning"
-                required
-                defaultValue="Review the configured provider retention policy before sending."
-              />
-            </label>
-            <button className="button primary" disabled={busy}>
-              {busy ? 'Saving securely…' : 'Save provider'}
-            </button>
-          </form>
-          <section className="settings-card provider-list">
-            <div>
-              <p className="eyebrow">Configured boundaries</p>
-              <h2>
-                {providers.length
-                  ? `${providers.length} provider${providers.length === 1 ? '' : 's'}`
-                  : 'No provider configured'}
-              </h2>
+            <div className={styles.headerActions}>
+              <Button asChild variant="outline">
+                <a href="/settings/privacy">Privacy &amp; AI history</a>
+              </Button>
+              <Button asChild variant="outline">
+                <a href="/settings/portability">Portability &amp; support</a>
+              </Button>
             </div>
-            {providers.length ? (
-              providers.map((item) => (
-                <article key={item.id}>
-                  <header>
-                    <div>
-                      <strong>{item.provider.replaceAll('_', ' ')}</strong>
-                      <span>{item.model}</span>
-                    </div>
-                    <i className={`secret-status ${item.secretStatus}`}>{item.secretStatus}</i>
-                  </header>
-                  <dl>
-                    <div>
-                      <dt>Host</dt>
-                      <dd>{item.endpointHost}</dd>
-                    </div>
-                    <div>
-                      <dt>Runtime</dt>
-                      <dd>{item.runtimeMode}</dd>
-                    </div>
-                    <div>
-                      <dt>Updated</dt>
-                      <dd>{new Date(item.updatedAt).toLocaleString()}</dd>
-                    </div>
-                  </dl>
-                  <p>{item.retentionWarning}</p>
-                  <footer>
-                    <span>Testing discovers model capability and sends no project data.</span>
-                    <span className="provider-actions">
-                      <button
-                        disabled={busy}
-                        className="text-button"
-                        onClick={() => void testConnection(item.id)}
-                      >
-                        Test connection
-                      </button>
-                      <button className="danger-link" onClick={() => void remove(item.id)}>
-                        Remove
-                      </button>
-                    </span>
-                  </footer>
-                </article>
-              ))
+          </header>
+
+          {loadState === 'loading' ? (
+            <section aria-busy="true" className={styles.loadingState}>
+              <p role="status">Loading provider settings…</p>
+            </section>
+          ) : null}
+
+          {error ? (
+            <div className={styles.alert} role="alert">
+              <span>{error}</span>
+              {loadState === 'error' ? (
+                <Button onClick={() => void retryLoad()} size="sm" type="button" variant="outline">
+                  Retry loading settings
+                </Button>
+              ) : (
+                <Button
+                  aria-label="Dismiss error"
+                  className={styles.alertDismiss}
+                  onClick={() => setError('')}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ) : null}
+          {notice ? (
+            <p className={styles.notice} role="status">
+              {notice}
+            </p>
+          ) : null}
+
+          {loadState === 'ready' ? (
+            <>
+          {pendingTest ? (
+            <ExternalCallConfirmation
+              confirmLabel="Send verification request"
+              onCancel={() => setPendingTest(null)}
+              onConfirm={(confirmationToken) => void confirmConnectionTest(confirmationToken)}
+              pending={busy}
+              preview={pendingTest.preview}
+            />
+          ) : null}
+
+          <section
+            className={`${styles.banner} ${
+              security.retentionAvailable ? styles.bannerSecure : styles.bannerWarning
+            }`}
+          >
+            {security.retentionAvailable ? (
+              <ShieldCheck aria-hidden="true" />
             ) : (
-              <div className="empty-control">
-                <span>✦</span>
-                <p>
-                  Manual and deterministic mapping remain fully available. Add a provider only when
-                  you want model-assisted proposals.
-                </p>
-              </div>
+              <ShieldAlert aria-hidden="true" />
             )}
+            <div>
+              <strong>
+                {security.retentionAvailable
+                  ? 'Encrypted persistence available'
+                  : 'Ephemeral key mode'}
+              </strong>
+              <p>
+                {security.retentionAvailable
+                  ? 'MORPHISM_MASTER_KEY is configured. You may encrypt provider keys at rest.'
+                  : 'No MORPHISM_MASTER_KEY is configured. Provider keys remain in server memory and do not survive restart.'}
+              </p>
+            </div>
           </section>
-        </div>
-      </section>
-    </main>
+
+          <div className={styles.grid}>
+            <form className={styles.card} onSubmit={(event) => void save(event)}>
+              <div className={styles.cardTitle}>
+                <p className={styles.eyebrow}>Add configuration</p>
+                <h2>Provider boundary</h2>
+              </div>
+
+              <label className={styles.field}>
+                Provider
+                <select
+                  className={styles.control}
+                  value={provider}
+                  onChange={(event) => setProvider(event.target.value as ProviderKind)}
+                >
+                  {Object.keys(defaults).map((item) => (
+                    <option value={item} key={item}>
+                      {item.replaceAll('_', ' ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className={styles.field}>
+                Model
+                <input
+                  autoComplete="off"
+                  className={styles.control}
+                  defaultValue={defaults[provider]}
+                  key={provider}
+                  name="model"
+                  required
+                />
+              </label>
+
+              {provider === 'openai_compatible' ? (
+                <>
+                  <label className={styles.field}>
+                    Exact base URL
+                    <input
+                      className={styles.control}
+                      name="endpoint"
+                      placeholder="http://127.0.0.1:11434/v1"
+                      required
+                      type="url"
+                    />
+                  </label>
+                  <label className={styles.checkRow}>
+                    <input name="customEndpointAcknowledged" required type="checkbox" />
+                    <span>
+                      I trust this exact endpoint. Remote endpoints must use HTTPS; private-network
+                      targets are blocked.
+                    </span>
+                  </label>
+                </>
+              ) : null}
+
+              <label className={styles.field}>
+                API key
+                <input
+                  autoComplete="new-password"
+                  className={styles.control}
+                  name="apiKey"
+                  placeholder="Submitted once to the local API"
+                  required
+                  type="password"
+                />
+              </label>
+
+              <label className={styles.checkRow}>
+                <input
+                  disabled={!security.retentionAvailable}
+                  name="persistSecret"
+                  type="checkbox"
+                />
+                <span>
+                  Encrypt and persist this key
+                  {security.retentionAvailable ? '' : ' (master key required)'}
+                </span>
+              </label>
+
+              <label className={`${styles.checkRow} ${styles.consent}`}>
+                <input name="privacyAcknowledged" required type="checkbox" />
+                <span>
+                  I understand schema metadata and masked samples may be sent only after I approve
+                  each Privacy Preview.
+                </span>
+              </label>
+
+              <Button
+                aria-controls="provider-advanced-settings"
+                aria-expanded={advanced}
+                className={styles.disclosureButton}
+                onClick={() => setAdvanced((value) => !value)}
+                type="button"
+                variant="ghost"
+              >
+                Advanced settings
+                {advanced ? (
+                  <ChevronUp aria-hidden="true" data-icon="inline-end" />
+                ) : (
+                  <ChevronDown aria-hidden="true" data-icon="inline-end" />
+                )}
+              </Button>
+
+              {advanced ? (
+                <div className={styles.advancedGrid} id="provider-advanced-settings">
+                  <label className={styles.field}>
+                    Input $ / 1M tokens
+                    <input
+                      className={styles.control}
+                      min="0"
+                      name="inputPricePerMillion"
+                      step="0.0001"
+                      type="number"
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    Output $ / 1M tokens
+                    <input
+                      className={styles.control}
+                      min="0"
+                      name="outputPricePerMillion"
+                      step="0.0001"
+                      type="number"
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    Organisation ID
+                    <input className={styles.control} name="organisationId" />
+                  </label>
+                  <label className={styles.field}>
+                    Provider project ID
+                    <input className={styles.control} name="projectId" />
+                  </label>
+                </div>
+              ) : null}
+
+              <label className={styles.field}>
+                Provider retention warning
+                <textarea
+                  className={`${styles.control} ${styles.textarea}`}
+                  defaultValue="Review the configured provider retention policy before sending."
+                  name="retentionWarning"
+                  required
+                />
+              </label>
+
+              <Button disabled={busy} type="submit">
+                {busy ? 'Saving securely…' : 'Save provider'}
+              </Button>
+            </form>
+
+            <section className={styles.providerList}>
+              <div className={styles.cardTitle}>
+                <p className={styles.eyebrow}>Configured boundaries</p>
+                <h2>
+                  {providers.length
+                    ? `${providers.length} provider${providers.length === 1 ? '' : 's'}`
+                    : 'No provider configured'}
+                </h2>
+              </div>
+
+              {providers.length ? (
+                providers.map((item) => (
+                  <article className={styles.providerCard} key={item.id}>
+                    <header className={styles.providerHeader}>
+                      <div className={styles.providerIdentity}>
+                        <strong>{item.provider.replaceAll('_', ' ')}</strong>
+                        <span>{item.model}</span>
+                      </div>
+                      <span
+                        className={`${styles.status} ${
+                          item.secretStatus === 'missing' ? styles.statusMissing : ''
+                        }`}
+                      >
+                        {item.secretStatus}
+                      </span>
+                    </header>
+                    <dl className={styles.definitionList}>
+                      <div>
+                        <dt>Host</dt>
+                        <dd>{item.endpointHost}</dd>
+                      </div>
+                      <div>
+                        <dt>Runtime</dt>
+                        <dd>{item.runtimeMode}</dd>
+                      </div>
+                      <div>
+                        <dt>Updated</dt>
+                        <dd>{new Date(item.updatedAt).toLocaleString()}</dd>
+                      </div>
+                    </dl>
+                    <p>{item.retentionWarning}</p>
+                    <footer className={styles.providerFooter}>
+                      <span>Testing checks model capability and sends no Integration data.</span>
+                      <span className={styles.providerActions}>
+                        <Button
+                          disabled={busy}
+                          onClick={() => void testConnection(item.id)}
+                          size="sm"
+                          type="button"
+                          variant="outline"
+                        >
+                          Test connection
+                        </Button>
+                        <Button
+                          disabled={busy}
+                          onClick={() => void remove(item.id)}
+                          size="sm"
+                          type="button"
+                          variant="destructive"
+                        >
+                          Remove
+                        </Button>
+                      </span>
+                    </footer>
+                  </article>
+                ))
+              ) : (
+                <div className={styles.empty}>
+                  <p>
+                    A verified BYOK provider is required to create or rebuild an Integration. Add a
+                    provider here, then verify the exact external request before any schema context
+                    is sent.
+                  </p>
+                </div>
+              )}
+            </section>
+          </div>
+            </>
+          ) : null}
+        </section>
+      </ProductShell>
+    </ProductProviders>
   );
 }

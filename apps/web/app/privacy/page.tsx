@@ -1,8 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+
 import { api } from '../lib/api';
-import { WorkspaceNav } from '../workspace-nav';
+import { Button } from '@/components/ui/button';
+import { SettingsSectionNav } from '@/features/settings/settings-section-nav';
+import { ProductProviders } from '@/features/shell/product-providers';
+import { ProductShell } from '@/features/shell/product-shell';
+
+import styles from '../settings/settings-pages.module.css';
 
 type Call = {
   id: string;
@@ -20,6 +26,7 @@ type Call = {
     proposalCount?: number;
   };
 };
+
 type Provider = {
   id: string;
   provider: string;
@@ -37,6 +44,9 @@ export default function PrivacyConsole() {
     rawPersistenceDefault: false,
   });
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+
   const load = () =>
     Promise.all([
       api<Call[]>('/api/v1/ai/calls'),
@@ -46,129 +56,196 @@ export default function PrivacyConsole() {
       setCalls(history);
       setProviders(configs);
       setSecurity(status);
+      setLoadState('ready');
     });
+
   useEffect(() => {
-    void load().catch((reason) =>
-      setError(reason instanceof Error ? reason.message : 'Privacy Console unavailable.'),
-    );
-  }, []);
-  async function clearHistory() {
-    await api('/api/v1/ai/calls', {
-      method: 'DELETE',
-      body: JSON.stringify({ confirmation: 'DELETE AI HISTORY' }),
+    void load().catch((reason) => {
+      setLoadState('error');
+      setError(reason instanceof Error ? reason.message : 'Privacy settings unavailable.');
     });
-    await load();
+  }, []);
+
+  async function retryLoad() {
+    setLoadState('loading');
+    setError('');
+    try {
+      await load();
+    } catch (reason) {
+      setLoadState('error');
+      setError(reason instanceof Error ? reason.message : 'Privacy settings unavailable.');
+    }
   }
+
+  async function clearHistory() {
+    setBusy(true);
+    setError('');
+    try {
+      await api('/api/v1/ai/calls', {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmation: 'DELETE AI HISTORY' }),
+      });
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'AI history could not be deleted.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <main className="workspace-shell">
-      <WorkspaceNav active="privacy" />
-      <section className="workspace control-page">
-        <header className="workspace-header">
-          <div>
-            <p className="eyebrow">Data boundaries</p>
-            <h1>Privacy Console</h1>
-            <p>
-              Inspect external model-call metadata and local retention posture. Prompts, responses,
-              and provider keys are not shown here.
-            </p>
-          </div>
-        </header>
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        <section className="privacy-metrics">
-          <article>
-            <span>Security mode</span>
-            <strong>{security.mode}</strong>
-            <small>
-              {security.retentionAvailable
-                ? 'AES-256-GCM persistence available'
-                : 'session secrets are memory-only'}
-            </small>
-          </article>
-          <article>
-            <span>Active providers</span>
-            <strong>{providers.length}</strong>
-            <small>
-              {providers.map((item) => `${item.provider} · ${item.secretStatus}`).join(', ') ||
-                'none configured'}
-            </small>
-          </article>
-          <article>
-            <span>External AI calls</span>
-            <strong>{calls.length}</strong>
-            <small>metadata ledger; raw prompts disabled</small>
-          </article>
-          <article>
-            <span>Raw-file default</span>
-            <strong>{security.rawPersistenceDefault ? 'retained' : 'delete'}</strong>
-            <small>uploads are removed after profiling</small>
-          </article>
-        </section>
-        <section className="privacy-ledger">
-          <header>
-            <div>
-              <p className="eyebrow">External transmission ledger</p>
-              <h2>AI call history</h2>
-            </div>
-            <button
-              className="danger-link"
-              disabled={!calls.length}
-              onClick={() => void clearHistory()}
-            >
-              Delete AI history
-            </button>
-          </header>
-          {calls.length ? (
-            <div className="ledger-table" role="table">
-              <div className="ledger-head" role="row">
-                <span>When / host</span>
-                <span>Context</span>
-                <span>Masking</span>
-                <span>Status</span>
-              </div>
-              {calls.map((call) => (
-                <div role="row" key={call.id}>
-                  <span>
-                    <strong>{new Date(call.created_at).toLocaleString()}</strong>
-                    <small>{call.metadata.endpointHost ?? 'configured provider'}</small>
-                  </span>
-                  <span>
-                    <strong>{call.metadata.fieldCount ?? '—'} fields sent</strong>
-                    <small>
-                      {call.metadata.excludedCount ?? 0} excluded · ~{call.token_estimate ?? 0}{' '}
-                      tokens
-                    </small>
-                  </span>
-                  <span>
-                    <strong>
-                      {call.metadata.rawValuesIncluded ? 'raw values' : 'masked only'}
-                    </strong>
-                    <small>prompt/response not retained</small>
-                  </span>
-                  <span>
-                    <i className={`call-status ${call.status}`}>{call.status}</i>
-                    <small>
-                      {call.metadata.proposalCount === undefined
-                        ? 'no proposal count'
-                        : `${call.metadata.proposalCount} proposals`}
-                    </small>
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="empty-control">
-              <span>◎</span>
+    <ProductProviders>
+      <ProductShell>
+        <section className={styles.page}>
+          <SettingsSectionNav current="privacy" />
+          <header className={styles.header}>
+            <div className={styles.headerCopy}>
+              <p className={styles.eyebrow}>Data boundaries</p>
+              <h1>Privacy</h1>
               <p>
-                No external AI calls recorded. Deterministic matching never leaves this machine.
+                Inspect external model-call metadata and local retention posture. Prompts,
+                responses, and provider keys are never shown here.
               </p>
             </div>
-          )}
+          </header>
+
+          {loadState === 'loading' ? (
+            <section aria-busy="true" className={styles.loadingState}>
+              <p role="status">Loading privacy settings…</p>
+            </section>
+          ) : null}
+
+          {error ? (
+            <p className={styles.alert} role="alert">
+              <span>{error}</span>
+              {loadState === 'error' ? (
+                <Button onClick={() => void retryLoad()} size="sm" type="button" variant="outline">
+                  Retry loading privacy settings
+                </Button>
+              ) : null}
+            </p>
+          ) : null}
+
+          {loadState === 'ready' ? (
+            <>
+          <section aria-label="Privacy posture" className={styles.metrics}>
+            <article className={styles.metric}>
+              <span>Security mode</span>
+              <strong>{security.mode}</strong>
+              <small>
+                {security.retentionAvailable
+                  ? 'AES-256-GCM persistence available'
+                  : 'Session secrets are memory-only'}
+              </small>
+            </article>
+            <article className={styles.metric}>
+              <span>Active providers</span>
+              <strong>{providers.length}</strong>
+              <small>
+                {providers.map((item) => `${item.provider} · ${item.secretStatus}`).join(', ') ||
+                  'None configured'}
+              </small>
+            </article>
+            <article className={styles.metric}>
+              <span>External AI calls</span>
+              <strong>{calls.length}</strong>
+              <small>Metadata ledger; raw prompts disabled</small>
+            </article>
+            <article className={styles.metric}>
+              <span>Raw-file default</span>
+              <strong>{security.rawPersistenceDefault ? 'retained' : 'delete'}</strong>
+              <small>Uploads are removed after profiling</small>
+            </article>
+          </section>
+
+          <section className={styles.ledger}>
+            <header className={styles.ledgerHeader}>
+              <div className={styles.cardTitle}>
+                <p className={styles.eyebrow}>External transmission ledger</p>
+                <h2>AI call history</h2>
+              </div>
+              <Button
+                className={styles.dangerButton}
+                disabled={!calls.length || busy}
+                onClick={() => void clearHistory()}
+                type="button"
+                variant="destructive"
+              >
+                {busy ? 'Deleting history…' : 'Delete AI history'}
+              </Button>
+            </header>
+
+            {calls.length ? (
+              <div className={styles.tableWrapper}>
+                <table className={styles.table}>
+                  <caption className="sr-only">External AI call history</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">When and host</th>
+                      <th scope="col">Context</th>
+                      <th scope="col">Masking</th>
+                      <th scope="col">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {calls.map((call) => (
+                      <tr key={call.id}>
+                        <td>
+                          <span className={styles.tableCell}>
+                            <strong>{new Date(call.created_at).toLocaleString()}</strong>
+                            <small>{call.metadata.endpointHost ?? 'Configured provider'}</small>
+                          </span>
+                        </td>
+                        <td>
+                          <span className={styles.tableCell}>
+                            <strong>{call.metadata.fieldCount ?? 0} fields sent</strong>
+                            <small>
+                              {call.metadata.excludedCount ?? 0} excluded · approximately{' '}
+                              {call.token_estimate ?? 0} tokens
+                            </small>
+                          </span>
+                        </td>
+                        <td>
+                          <span className={styles.tableCell}>
+                            <strong>
+                              {call.metadata.rawValuesIncluded ? 'Raw values' : 'Masked only'}
+                            </strong>
+                            <small>Prompt and response not retained</small>
+                          </span>
+                        </td>
+                        <td>
+                          <span className={styles.tableCell}>
+                            <span
+                              className={`${styles.status} ${
+                                call.status === 'failed' ? styles.statusFailed : ''
+                              }`}
+                            >
+                              {call.status}
+                            </span>
+                            <small>
+                              {call.metadata.proposalCount === undefined
+                                ? 'No proposal count'
+                                : `${call.metadata.proposalCount} proposals`}
+                            </small>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className={styles.empty}>
+                <p>
+                  No external AI calls recorded. Deterministic matching never leaves this machine.
+                </p>
+              </div>
+            )}
+          </section>
+            </>
+          ) : null}
         </section>
-      </section>
-    </main>
+      </ProductShell>
+    </ProductProviders>
   );
 }

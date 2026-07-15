@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -80,4 +80,57 @@ describe('adapter compiler', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('rejects generated fixture paths that collide after package normalization', async () => {
+    const contract = parseContractYaml(
+      readFileSync(
+        new URL('../../../examples/supplier-catalogue/contract.yaml', import.meta.url),
+        'utf8',
+      ),
+    );
+    contract.metadata.status = 'published';
+    contract.metadata.version = '1.0.0';
+    contract.mappings = contract.mappings.map((item) => ({ ...item, status: 'approved' }));
+    contract.quality = {
+      failure_policy: 'quarantine',
+      fixtures: [
+        { id: 'Sample', name: 'Uppercase', input: [], origin: 'golden', accepted: false },
+        { id: 'sample', name: 'Lowercase', input: [], origin: 'golden', accepted: false },
+      ],
+      reconciliation_exceptions: [],
+    };
+
+    await expect(compileAdapterBundle(contract)).rejects.toThrow(/duplicate package path/i);
+  });
+
+  it.each([
+    {
+      name: 'exact duplicates',
+      paths: ['README.md', 'README.md'],
+      message: /duplicate package path/i,
+    },
+    {
+      name: 'case-folded duplicates',
+      paths: ['README.md', 'readme.md'],
+      message: /case-folded package path/i,
+    },
+    {
+      name: 'Unicode-normalized duplicates',
+      paths: ['fixtures/caf\u00e9.json', 'fixtures/cafe\u0301.json'],
+      message: /Unicode-normalized package path/i,
+    },
+  ])('rejects $name before writing any package file', ({ paths, message }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'morphism-path-collision-'));
+    try {
+      expect(() =>
+        writeAdapterBundle(
+          directory,
+          paths.map((path) => ({ path, contents: Buffer.from(path) })),
+        ),
+      ).toThrow(message);
+      expect(readdirSync(directory)).toEqual([]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });
