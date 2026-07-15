@@ -171,7 +171,7 @@ const actor = (request: FastifyRequest): WorkspaceActor => {
 };
 type TargetMode = 'json_schema' | 'sample' | 'visual';
 
-function normalizeTarget(mode: TargetMode, value: unknown) {
+async function normalizeTarget(mode: TargetMode, value: unknown) {
   try {
     return mode === 'json_schema'
       ? importJsonSchema(value)
@@ -183,7 +183,7 @@ function normalizeTarget(mode: TargetMode, value: unknown) {
   }
 }
 
-function providerConfig(record: AIProviderConfigRecord): ProviderConfig {
+async function providerConfig(record: AIProviderConfigRecord): Promise<ProviderConfig> {
   const config = record.config;
   return {
     id: record.id,
@@ -222,9 +222,8 @@ function providerSecret(record: AIProviderConfigRecord): string | undefined {
   }
   return undefined;
 }
-
-function mappingBusinessContext(integrationId: string) {
-  const draft = getIntegrationCreationDraft(integrationId);
+async function mappingBusinessContext(integrationId: string) {
+  const draft = await getIntegrationCreationDraft(integrationId);
   if (!draft) return undefined;
   const rules = draft.contextRules.flatMap((rule) =>
     typeof rule.text === 'string' && rule.text.trim() ? [rule.text.trim()] : [],
@@ -232,7 +231,7 @@ function mappingBusinessContext(integrationId: string) {
   const goal = draft.goal.trim();
   return goal || rules.length ? { ...(goal ? { goal } : {}), ...(rules.length ? { rules } : {}) } : undefined;
 }
-function providerConnectionFailure(error: unknown): string {
+async function providerConnectionFailure(error: unknown): Promise<string> {
   const details =
     typeof error === 'object' && error !== null
       ? (error as { statusCode?: unknown })
@@ -240,8 +239,8 @@ function providerConnectionFailure(error: unknown): string {
   const status = typeof details.statusCode === 'number' ? ` (HTTP ${details.statusCode})` : '';
   return `Provider connection test failed${status}. Check the provider, model, endpoint, and credential, then retry.`;
 }
-function publicProvider(record: AIProviderConfigRecord) {
-  const config = providerConfig(record);
+async function publicProvider(record: AIProviderConfigRecord) {
+  const config = await providerConfig(record);
   const safeEndpoint = config.endpoint
     ? (() => {
         const url = new URL(config.endpoint);
@@ -274,8 +273,8 @@ function publicProvider(record: AIProviderConfigRecord) {
   };
 }
 
-function providerTestCall(record: AIProviderConfigRecord) {
-  const endpoint = new URL(providerEndpoint(providerConfig(record)));
+async function providerTestCall(record: AIProviderConfigRecord) {
+  const endpoint = new URL(providerEndpoint(await providerConfig(record)));
   endpoint.username = '';
   endpoint.password = '';
   endpoint.search = '';
@@ -303,10 +302,9 @@ function providerTestCall(record: AIProviderConfigRecord) {
       'Sends a minimal connection verification request; no Integration data is included.',
   };
 }
-
-function providerRevisionIsVerified(record: AIProviderConfigRecord, secret: string): boolean {
+async function providerRevisionIsVerified(record: AIProviderConfigRecord, secret: string): Promise<boolean> {
   const revision = providerConfigurationRevision(record, secret);
-  return listAICalls().some((call) => {
+  return (await listAICalls()).some((call) => {
     if (
       call.provider_config_id !== record.id ||
       call.task !== 'connection_test' ||
@@ -317,9 +315,8 @@ function providerRevisionIsVerified(record: AIProviderConfigRecord, secret: stri
     return metadata.providerConfigRevision === revision;
   });
 }
-
-function localVerificationChecks(integrationId: string) {
-  const workspace = getAdapter(integrationId);
+async function localVerificationChecks(integrationId: string) {
+  const workspace = await getAdapter(integrationId);
   if (!workspace) throw fail(404, 'Integration not found.');
   const target = workspace.target as { schema_json?: string } | null;
   if (!target?.schema_json)
@@ -336,7 +333,7 @@ function localVerificationChecks(integrationId: string) {
   );
 }
 
-function publicAIAnalysisTask(task: AIAnalysisTaskRecord) {
+async function publicAIAnalysisTask(task: AIAnalysisTaskRecord) {
   return {
     id: task.id,
     status: task.status,
@@ -353,7 +350,7 @@ function publicAIAnalysisTask(task: AIAnalysisTaskRecord) {
   };
 }
 
-function permittedRoles(url: string, method: string): WorkspaceRole[] | undefined {
+async function permittedRoles(url: string, method: string): Promise<WorkspaceRole[] | undefined> {
   const path = url.split('?', 1)[0]!;
   if (path.startsWith('/api/v1/auth/logout'))
     return ['owner', 'admin', 'mapper', 'reviewer', 'operator', 'viewer'];
@@ -390,22 +387,22 @@ function permittedRoles(url: string, method: string): WorkspaceRole[] | undefine
   return undefined;
 }
 
-function effectiveApprovals(
-  approvals: ReturnType<typeof listContractApprovals>,
+async function effectiveApprovals(
+  approvals: Awaited<ReturnType<typeof listContractApprovals>>,
   checksum: string,
-): ReturnType<typeof listContractApprovals> {
+): Promise<Awaited<ReturnType<typeof listContractApprovals>>> {
   const latest = new Map<string, (typeof approvals)[number]>();
   for (const approval of approvals.filter((item) => item.contractChecksum === checksum))
     latest.set(approval.actorId, approval);
   return [...latest.values()];
 }
 
-function approvalSatisfied(
+async function approvalSatisfied(
   mode: 'personal' | 'team',
   policy: 'self' | 'one_reviewer' | 'four_eyes',
   authorId: string,
-  approvals: ReturnType<typeof listContractApprovals>,
-): boolean {
+  approvals: Awaited<ReturnType<typeof listContractApprovals>>,
+): Promise<boolean> {
   const approved = approvals.filter((item) => item.decision === 'approved');
   if (approvals.some((item) => item.decision === 'rejected')) return false;
   if (mode === 'personal' || policy === 'self') return approved.some((item) => item.selfApproval);
@@ -416,7 +413,7 @@ function approvalSatisfied(
   return reviewers.some((item) => item.actorId !== authorId);
 }
 
-function assertExpectedDraftChecksum(request: FastifyRequest, current: Contract): string {
+async function assertExpectedDraftChecksum(request: FastifyRequest, current: Contract): Promise<string> {
   const expected = (request.query as { expectedDraftChecksum?: unknown }).expectedDraftChecksum;
   const actual = contractChecksum(current);
   if (expected === undefined) return actual;
@@ -427,17 +424,17 @@ function assertExpectedDraftChecksum(request: FastifyRequest, current: Contract)
   return actual;
 }
 
-function assertActiveDraft(
-  workspace: NonNullable<ReturnType<typeof getAdapter>>,
+async function assertActiveDraft(
+  workspace: NonNullable<Awaited<ReturnType<typeof getAdapter>>>,
   contractId: string,
-): void {
+): Promise<void> {
   if (workspace.adapter.activeDraftVersionId !== contractId)
     throw fail(409, 'The active draft changed. Reload Versions before continuing.');
 }
 
-function clarificationItemsForPacket(
-  records: ReturnType<typeof listClarifications>,
-): ClarificationItem[] {
+async function clarificationItemsForPacket(
+  records: Awaited<ReturnType<typeof listClarifications>>,
+): Promise<ClarificationItem[]> {
   return records.map((item) => ({
     id: item.id,
     question: item.question,
@@ -449,7 +446,7 @@ function clarificationItemsForPacket(
   })) as ClarificationItem[];
 }
 
-function csvCell(value: string): string {
+async function csvCell(value: string): Promise<string> {
   const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
   return `"${safe.replaceAll('"', '""')}"`;
 }
@@ -484,11 +481,11 @@ export async function registerRoutes(
     }
   >();
   const analysisTasks = new AIAnalysisTaskManager(async ({ task, signal }) => {
-    const workspace = getAdapter(task.adapterId);
+    const workspace = await getAdapter(task.adapterId);
     if (!workspace) throw fail(404, 'Adapter no longer exists.');
-    const record = getAIProviderConfig(task.providerConfigId);
+    const record = await getAIProviderConfig(task.providerConfigId);
     if (!record) throw fail(404, 'Provider configuration no longer exists.');
-    const config = providerConfig(record);
+    const config = await providerConfig(record);
     if (!config.privacyAcknowledged)
       throw fail(409, 'Provider privacy warning has not been acknowledged.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
@@ -513,7 +510,7 @@ export async function registerRoutes(
       config,
       sourceFields,
       targetFields,
-      businessContext: mappingBusinessContext(task.adapterId),
+      businessContext: await mappingBusinessContext(task.adapterId),
       ...(excludedFields ? { excludedFields } : {}),
       ...(excludedSamples ? { excludedSamples } : {}),
     });
@@ -531,7 +528,7 @@ export async function registerRoutes(
         : {}),
       abortSignal: signal,
     };
-    const callId = createAICall({
+    const callId = await createAICall({
       projectId: workspace.project.id,
       providerConfigId: record.id,
       task: 'mapping_suggestions',
@@ -563,13 +560,13 @@ export async function registerRoutes(
       const deterministic = suggestMappings(
         (source.profile as { fields: MatchSourceField[] }).fields,
         targetFields,
-        listMappingMemory(task.adapterId) as MappingMemory[],
+        await listMappingMemory(task.adapterId) as MappingMemory[],
       );
       const proposals = combineAIWithDeterministic(result.response, deterministic);
       const parsedProposals = mappingSchema.array().safeParse(proposals);
       if (!parsedProposals.success)
         throw fail(502, 'Provider analysis produced an invalid mapping draft.');
-      finishAICall(callId, {
+      await finishAICall(callId, {
         status: 'received',
         responseFingerprint: result.responseFingerprint,
         metadata: {
@@ -604,7 +601,7 @@ export async function registerRoutes(
         | undefined;
       const expectedDraftChecksum = storedExclusions.integrationBuild?.expectedDraftChecksum;
       if (typeof expectedDraftChecksum === 'string') {
-        const applied = applyIntegrationBuildResult({
+        const applied = await applyIntegrationBuildResult({
           integrationId: task.adapterId,
           taskId: task.id,
           expectedDraftChecksum,
@@ -625,10 +622,10 @@ export async function registerRoutes(
             409,
             'The Integration draft changed while Morphism was building. Review the latest draft and build again.',
           );
-        const checks = localVerificationChecks(task.adapterId);
+        const checks = await localVerificationChecks(task.adapterId);
         const failed = checks.filter((check) => check.status === 'failed');
         const warnings = checks.filter((check) => check.status === 'needs_expected');
-        const verification = createIntegrationVerificationRun({
+        const verification = await createIntegrationVerificationRun({
           integrationId: task.adapterId,
           kind: 'local',
           status: failed.some((check) => check.blocking) ? 'failed' : 'passed',
@@ -664,7 +661,7 @@ export async function registerRoutes(
       };
     } catch (error) {
       if (!callFinished)
-        finishAICall(callId, {
+        await finishAICall(callId, {
           status: 'failed',
           metadata: {
             endpointHost: preview.endpointHost,
@@ -691,15 +688,15 @@ export async function registerRoutes(
       },
     },
     async (request, reply) => {
-      if (getWorkspaceSettings().mode !== 'team')
+      if ((await getWorkspaceSettings()).mode !== 'team')
         throw fail(409, 'Login is disabled in personal mode.');
       const body = request.body as { email: string; password: string };
-      const user = getUserForLogin(body.email);
+      const user = await getUserForLogin(body.email);
       if (!user || !verifyPassword(body.password, user.passwordHash))
         throw fail(401, 'Email or password is incorrect.');
       const token = newSessionToken();
       const maxAge = 12 * 60 * 60;
-      createAuthSession(
+      await createAuthSession(
         user.id,
         sessionTokenHash(token),
         new Date(Date.now() + maxAge * 1000).toISOString(),
@@ -719,13 +716,13 @@ export async function registerRoutes(
 
   app.addHook('preHandler', async (request) => {
     if (request.url.startsWith('/api/v1/auth/login')) return;
-    const settings = getWorkspaceSettings();
+    const settings = await getWorkspaceSettings();
     let current: WorkspaceActor | undefined;
     if (settings.mode === 'personal')
-      current = listWorkspaceMembers().find((item) => item.role === 'owner');
+      current = (await listWorkspaceMembers()).find((item) => item.role === 'owner');
     else {
       const token = sessionTokenFromCookie(request.headers.cookie);
-      current = token ? actorForSession(sessionTokenHash(token)) : undefined;
+      current = token ? await actorForSession(sessionTokenHash(token)) : undefined;
     }
     if (!current) throw fail(401, 'Authentication is required.');
     requestActors.set(request, current);
@@ -738,14 +735,14 @@ export async function registerRoutes(
         request.url.includes('/artifacts/'))
     )
       throw fail(403, 'Raw-data access is required for this action.');
-    const roles = permittedRoles(request.url, request.method);
+    const roles = await permittedRoles(request.url, request.method);
     if (roles && !roles.includes(current.role))
       throw fail(403, `${current.role} cannot perform this action.`);
     if (request.method === 'GET') return;
   });
 
   app.get('/api/v1/auth/session', async (request) => ({
-    workspace: getWorkspaceSettings(),
+    workspace: await getWorkspaceSettings(),
     actor: actor(request),
   }));
 
@@ -759,8 +756,8 @@ export async function registerRoutes(
         return undefined;
       }
     },
-    verifiedProvider: () => {
-      for (const record of listAIProviderConfigs()) {
+    verifiedProvider: async () => {
+      for (const record of await listAIProviderConfigs()) {
         let secret: string | undefined;
         try {
           secret = providerSecret(record);
@@ -769,7 +766,7 @@ export async function registerRoutes(
         }
         if (!secret) continue;
         const revision = providerConfigurationRevision(record, secret);
-        if (!providerRevisionIsVerified(record, secret)) continue;
+        if (!await providerRevisionIsVerified(record, secret)) continue;
         const credentialStorage = getSessionProviderSecret(record.id)
           ? ('session' as const)
           : environmentProviderSecret(record.provider)
@@ -780,7 +777,7 @@ export async function registerRoutes(
         if (!credentialStorage) continue;
         return {
           record,
-          config: providerConfig(record),
+          config: await providerConfig(record),
           secret,
           revision,
           credentialStorage,
@@ -794,13 +791,13 @@ export async function registerRoutes(
   });
   app.post('/api/v1/auth/logout', async (request, reply) => {
     const token = sessionTokenFromCookie(request.headers.cookie);
-    if (token) deleteAuthSession(sessionTokenHash(token));
+    if (token) await deleteAuthSession(sessionTokenHash(token));
     return reply.header('set-cookie', clearSessionCookie()).send({ loggedOut: true });
   });
 
   app.get('/api/v1/workspace', async () => ({
-    workspace: getWorkspaceSettings(),
-    members: listWorkspaceMembers(),
+    workspace: await getWorkspaceSettings(),
+    members: await listWorkspaceMembers(),
   }));
   app.patch(
     '/api/v1/workspace',
@@ -828,7 +825,7 @@ export async function registerRoutes(
       if (body.mode === 'personal' && body.approval !== 'self')
         throw fail(400, 'Personal mode uses self approval.');
       try {
-        return saveWorkspaceSettings({ ...body, actorId: actor(request).id });
+        return await saveWorkspaceSettings({ ...body, actorId: actor(request).id });
       } catch (reason) {
         throw fail(
           409,
@@ -863,7 +860,7 @@ export async function registerRoutes(
         rawDataAccess: boolean;
       };
       return reply.status(201).send(
-        saveWorkspaceMember({
+        await saveWorkspaceMember({
           ...body,
           passwordHash: hashPassword(body.password),
           actorId: actor(request).id,
@@ -874,7 +871,7 @@ export async function registerRoutes(
   app.get(
     '/api/v1/projects',
     { schema: { querystring: { type: 'object', properties: { archived: { type: 'boolean' } } } } },
-    async (request) => listProjects((request.query as { archived?: boolean }).archived ?? false),
+    async (request) => await listProjects((request.query as { archived?: boolean }).archived ?? false),
   );
   app.post(
     '/api/v1/projects',
@@ -895,13 +892,13 @@ export async function registerRoutes(
       reply
         .status(201)
         .send(
-          createProject(
+          await createProject(
             request.body as { name: string; description?: string; partnerName?: string },
           ),
         ),
   );
   app.get('/api/v1/projects/:projectId', async (request) => {
-    const result = getProject((request.params as { projectId: string }).projectId);
+    const result = await getProject((request.params as { projectId: string }).projectId);
     if (!result) throw fail(404, 'Project not found.');
     return result;
   });
@@ -921,7 +918,7 @@ export async function registerRoutes(
       },
     },
     async (request) => {
-      const result = updateProject(
+      const result = await updateProject(
         (request.params as { projectId: string }).projectId,
         request.body as {
           name?: string;
@@ -948,7 +945,7 @@ export async function registerRoutes(
     async (request, reply) => {
       if ((request.body as { confirmation: string }).confirmation !== 'DELETE')
         throw fail(400, 'Type DELETE to confirm project deletion.');
-      if (!deleteProject((request.params as { projectId: string }).projectId))
+      if (!await deleteProject((request.params as { projectId: string }).projectId))
         throw fail(404, 'Project not found.');
       return reply.status(204).send();
     },
@@ -968,7 +965,7 @@ export async function registerRoutes(
       },
     },
     async (request, reply) => {
-      const adapter = createAdapter(
+      const adapter = await createAdapter(
         (request.params as { projectId: string }).projectId,
         request.body as { name: string; description?: string },
       );
@@ -977,7 +974,7 @@ export async function registerRoutes(
     },
   );
   app.get('/api/v1/adapters/:adapterId', async (request) => {
-    const result = getAdapter((request.params as { adapterId: string }).adapterId);
+    const result = await getAdapter((request.params as { adapterId: string }).adapterId);
     if (!result) throw fail(404, 'Adapter not found.');
     const rawDataAccess = actor(request).rawDataAccess;
     const target = result.target
@@ -994,7 +991,7 @@ export async function registerRoutes(
       target,
       draft: sanitizeContractForBrowser(result.draft, rawDataAccess),
       targetFields: target?.schema_json
-        ? normalizeTarget('json_schema', JSON.parse(target.schema_json)).fields
+        ? (await normalizeTarget('json_schema', JSON.parse(target.schema_json))).fields
         : [],
     };
   });
@@ -1011,7 +1008,7 @@ export async function registerRoutes(
     },
     async (request, reply) => {
       const adapterId = (request.params as { adapterId: string }).adapterId;
-      if (!getAdapter(adapterId)) throw fail(404, 'Adapter not found.');
+      if (!await getAdapter(adapterId)) throw fail(404, 'Adapter not found.');
       if (!request.isMultipart()) throw fail(400, 'Expected a multipart file upload.');
       const query = request.query as { selectedSheet?: string; retain?: boolean };
       if (query.retain && !masterKeyFromEnvironment())
@@ -1027,7 +1024,7 @@ export async function registerRoutes(
       const filename = safeFileName(part.filename);
       const tempPath = resolve(morphismHome(), 'temp', `upload_${randomUUID()}`);
       writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
-      const artifact = createSourceArtifact({
+      const artifact = await createSourceArtifact({
         adapterId,
         filename,
         format: extension,
@@ -1038,14 +1035,14 @@ export async function registerRoutes(
         tempPath,
         mimeType: part.mimetype,
       });
-      attachSourceToDraft(adapterId, artifact.id);
+      await attachSourceToDraft(adapterId, artifact.id);
       return reply
         .status(202)
         .send(presentSourceForBrowser(artifact, actor(request).rawDataAccess));
     },
   );
   app.get('/api/v1/sources/:sourceId', async (request) => {
-    const result = getSourceArtifact((request.params as { sourceId: string }).sourceId);
+    const result = await getSourceArtifact((request.params as { sourceId: string }).sourceId);
     if (!result) throw fail(404, 'Source artifact not found.');
     return presentSourceForBrowser(result, actor(request).rawDataAccess);
   });
@@ -1070,7 +1067,7 @@ export async function registerRoutes(
     },
     async (request) => {
       const params = request.params as { sourceId: string; fieldName: string };
-      const result = updateSourceField(
+      const result = await updateSourceField(
         params.sourceId,
         params.fieldName,
         request.body as {
@@ -1089,7 +1086,7 @@ export async function registerRoutes(
     retentionAvailable: Boolean(masterKeyFromEnvironment()),
     rawPersistenceDefault: false,
   }));
-  app.get('/api/v1/ai/providers', async () => listAIProviderConfigs().map(publicProvider));
+  app.get('/api/v1/ai/providers', async () => (await listAIProviderConfigs()).map(publicProvider));
   app.post(
     '/api/v1/ai/providers',
     {
@@ -1155,7 +1152,7 @@ export async function registerRoutes(
         body.persistSecret && body.apiKey && key
           ? encryptProviderSecret(body.apiKey, key).toString('base64')
           : undefined;
-      const record = saveAIProviderConfig({
+      const record = await saveAIProviderConfig({
         ...(body.id ? { id: body.id } : {}),
         provider: body.provider,
         model: body.model,
@@ -1177,28 +1174,28 @@ export async function registerRoutes(
         if (body.persistSecret) {
           deleteSessionProviderSecret(record.id);
         } else {
-          clearAIProviderEncryptedSecret(record.id);
+          await clearAIProviderEncryptedSecret(record.id);
           setSessionProviderSecret(record.id, body.apiKey);
         }
       }
       return reply
         .status(body.id ? 200 : 201)
-        .send(publicProvider(getAIProviderConfig(record.id)!));
+        .send(await publicProvider((await getAIProviderConfig(record.id))!));
     },
   );
   app.delete('/api/v1/ai/providers/:configId', async (request, reply) => {
     const configId = (request.params as { configId: string }).configId;
     deleteSessionProviderSecret(configId);
-    if (!deleteAIProviderConfig(configId)) throw fail(404, 'Provider configuration not found.');
+    if (!await deleteAIProviderConfig(configId)) throw fail(404, 'Provider configuration not found.');
     return reply.status(204).send();
   });
   app.post('/api/v1/ai/providers/:configId/test-preview', async (request) => {
     const configId = (request.params as { configId: string }).configId;
-    const record = getAIProviderConfig(configId);
+    const record = await getAIProviderConfig(configId);
     if (!record) throw fail(404, 'Provider configuration not found.');
     const secret = providerSecret(record);
     if (!secret) throw fail(409, 'Provider key is not configured.');
-    const call = providerTestCall(record);
+    const call = await providerTestCall(record);
     const token = `${randomUUID()}${randomUUID()}`;
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const expiresAt = Date.now() + 120_000;
@@ -1212,7 +1209,7 @@ export async function registerRoutes(
       callFingerprint: contractChecksum(call),
       expiresAt,
     });
-    appendAudit(
+    await appendAudit(
       'external_call.previewed',
       'ai_provider_config',
       record.id,
@@ -1238,7 +1235,7 @@ export async function registerRoutes(
     },
     async (request) => {
       const configId = (request.params as { configId: string }).configId;
-      const record = getAIProviderConfig(configId);
+      const record = await getAIProviderConfig(configId);
       if (!record) throw fail(404, 'Provider configuration not found.');
       const confirmationToken = (request.body as { confirmationToken: string })
         .confirmationToken;
@@ -1247,7 +1244,7 @@ export async function registerRoutes(
       externalConfirmations.delete(tokenHash);
       const secret = providerSecret(record);
       if (!secret) throw fail(409, 'Provider key is not configured.');
-      const call = providerTestCall(record);
+      const call = await providerTestCall(record);
       if (
         !confirmation ||
         confirmation.expiresAt <= Date.now() ||
@@ -1260,14 +1257,14 @@ export async function registerRoutes(
           409,
           'External-call confirmation is missing, expired, replayed, or no longer current.',
         );
-      appendAudit(
+      await appendAudit(
         'external_call.confirmed',
         'ai_provider_config',
         record.id,
         { callFingerprint: contractChecksum(call) },
         actor(request).id,
       );
-      const callId = createAICall({
+      const callId = await createAICall({
         providerConfigId: record.id,
         task: 'connection_test',
         promptTemplateVersion: 'connection-v1',
@@ -1275,7 +1272,7 @@ export async function registerRoutes(
         tokenEstimate: 48,
         status: 'approved',
         metadata: {
-          endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
+          endpointHost: new URL(providerEndpoint(await providerConfig(record))).host,
           fieldCount: 0,
           excludedCount: 0,
           rawValuesIncluded: false,
@@ -1283,11 +1280,11 @@ export async function registerRoutes(
       });
       try {
         const abortSignal = AbortSignal.timeout(PROVIDER_ATTEMPT_TIMEOUT_MS);
-        const capabilities = await resolveCapabilities(providerConfig(record), secret, {
+        const capabilities = await resolveCapabilities(await providerConfig(record), secret, {
           signal: abortSignal,
         });
         const result = await executeConnectionTest({
-          config: providerConfig(record),
+          config: await providerConfig(record),
           secret,
           runtime: {
             ...(capabilities.outputTokenLimit
@@ -1296,10 +1293,10 @@ export async function registerRoutes(
             abortSignal,
           },
         });
-        finishAICall(callId, {
+        await finishAICall(callId, {
           status: 'received',
           metadata: {
-            endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
+            endpointHost: new URL(providerEndpoint(await providerConfig(record))).host,
             fieldCount: 0,
             excludedCount: 0,
             rawValuesIncluded: false,
@@ -1311,22 +1308,22 @@ export async function registerRoutes(
         });
         return { ok: true };
       } catch (error) {
-        finishAICall(callId, {
+        await finishAICall(callId, {
           status: 'failed',
           metadata: {
-            endpointHost: new URL(providerEndpoint(providerConfig(record))).host,
+            endpointHost: new URL(providerEndpoint(await providerConfig(record))).host,
             rawValuesIncluded: false,
             providerConfigUpdatedAt: record.updatedAt,
             providerConfigRevision: providerConfigurationRevision(record, secret),
             errorCode: error instanceof Error ? error.name : 'PROVIDER_ERROR',
           },
         });
-        throw expose(fail(502, providerConnectionFailure(error)));
+        throw expose(fail(502, await providerConnectionFailure(error)));
       }
     },
   );
   app.get('/api/v1/ai/calls', async () =>
-    listAICalls().map((row) => ({
+    (await listAICalls()).map((row) => ({
       ...row,
       metadata: JSON.parse(String(row.metadata_json)),
       metadata_json: undefined,
@@ -1346,7 +1343,7 @@ export async function registerRoutes(
     async (request) => {
       if ((request.body as { confirmation: string }).confirmation !== 'DELETE AI HISTORY')
         throw fail(400, 'Type DELETE AI HISTORY to confirm.');
-      return { deleted: deleteAIHistory() };
+      return { deleted: await deleteAIHistory() };
     },
   );
   app.post(
@@ -1362,7 +1359,7 @@ export async function registerRoutes(
     },
     async (request) => {
       const body = request.body as { mode: TargetMode; value: unknown };
-      const normalized = normalizeTarget(body.mode, body.value);
+      const normalized = await normalizeTarget(body.mode, body.value);
       const schema = sanitizeJsonSchemaForBrowser(
         normalized.schema,
         actor(request).rawDataAccess,
@@ -1387,8 +1384,8 @@ export async function registerRoutes(
     },
     async (request, reply) => {
       const body = request.body as { name: string; mode: TargetMode; value: unknown };
-      const normalized = normalizeTarget(body.mode, body.value);
-      const saved = attachTargetSchema((request.params as { adapterId: string }).adapterId, {
+      const normalized = await normalizeTarget(body.mode, body.value);
+      const saved = await attachTargetSchema((request.params as { adapterId: string }).adapterId, {
         name: body.name,
         schema: normalized.schema,
       });
@@ -1403,7 +1400,7 @@ export async function registerRoutes(
   );
   app.post('/api/v1/adapters/:adapterId/suggestions/heuristic', async (request) => {
     const adapterId = (request.params as { adapterId: string }).adapterId;
-    const workspace = getAdapter(adapterId);
+    const workspace = await getAdapter(adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
     const target = workspace.target as { schema_json?: string } | null;
@@ -1414,7 +1411,7 @@ export async function registerRoutes(
       suggestions: suggestMappings(
         (source.profile as { fields: MatchSourceField[] }).fields,
         fields,
-        listMappingMemory(adapterId) as MappingMemory[],
+        await listMappingMemory(adapterId) as MappingMemory[],
       ),
       generatedAt: new Date().toISOString(),
       provider: 'deterministic',
@@ -1447,9 +1444,9 @@ export async function registerRoutes(
   } as const;
   app.get('/api/v1/integrations/:integrationId/build', async (request) => {
     const integrationId = (request.params as { integrationId: string }).integrationId;
-    if (!getAdapter(integrationId)) throw fail(404, 'Integration not found.');
-    const task = latestIntegrationBuildTask(integrationId);
-    return { task: task ? publicAIAnalysisTask(task) : null };
+    if (!await getAdapter(integrationId)) throw fail(404, 'Integration not found.');
+    const task = await latestIntegrationBuildTask(integrationId);
+    return { task: task ? await publicAIAnalysisTask(task) : null };
   });
   app.post('/api/v1/integrations/:integrationId/build', async (request, reply) => {
     const integrationId = (request.params as { integrationId: string }).integrationId;
@@ -1470,15 +1467,15 @@ export async function registerRoutes(
       body.excludedSamples && typeof body.excludedSamples === 'object'
         ? (body.excludedSamples as Record<string, number[]>)
         : undefined;
-    const workspace = getAdapter(integrationId);
+    const workspace = await getAdapter(integrationId);
     if (!workspace) throw fail(404, 'Integration not found.');
-    const record = getAIProviderConfig(body.providerConfigId);
+    const record = await getAIProviderConfig(body.providerConfigId);
     if (!record) throw fail(404, 'Provider configuration not found.');
-    const config = providerConfig(record);
+    const config = await providerConfig(record);
     if (!config.privacyAcknowledged)
       throw fail(409, 'Provider privacy warning has not been acknowledged.');
     const secret = providerSecret(record);
-    if (!secret || !providerRevisionIsVerified(record, secret))
+    if (!secret || !await providerRevisionIsVerified(record, secret))
       throw fail(409, 'Verify this provider configuration before building an Integration.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
     const target = workspace.target as { schema_json?: string } | null;
@@ -1488,13 +1485,13 @@ export async function registerRoutes(
       config,
       sourceFields: (source.profile as { fields: ProfileFieldForAI[] }).fields,
       targetFields: importJsonSchema(JSON.parse(target.schema_json)).fields,
-      businessContext: mappingBusinessContext(integrationId),
+      businessContext: await mappingBusinessContext(integrationId),
       ...(excludedFields ? { excludedFields } : {}),
       ...(excludedSamples ? { excludedSamples } : {}),
     });
     if (preview.contextFingerprint !== body.previewFingerprint)
       throw fail(409, 'Privacy Preview changed. Review and approve the current payload.');
-    const duplicate = findActiveAIAnalysisTask({
+    const duplicate = await findActiveAIAnalysisTask({
       adapterId: integrationId,
       providerConfigId: record.id,
       previewFingerprint: preview.contextFingerprint,
@@ -1505,7 +1502,7 @@ export async function registerRoutes(
       typeof duplicate.exclusions.integrationBuild === 'object'
     )
       return reply.status(202).send({ taskId: duplicate.id, duplicate: true });
-    const task = createAIAnalysisTask({
+    const task = await createAIAnalysisTask({
       adapterId: integrationId,
       providerConfigId: record.id,
       previewFingerprint: preview.contextFingerprint,
@@ -1532,11 +1529,11 @@ export async function registerRoutes(
         excludedFields?: string[];
         excludedSamples?: Record<string, number[]>;
       };
-      const workspace = getAdapter(adapterId);
+      const workspace = await getAdapter(adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
-      const record = getAIProviderConfig(body.providerConfigId);
+      const record = await getAIProviderConfig(body.providerConfigId);
       if (!record) throw fail(404, 'Provider configuration not found.');
-      const config = providerConfig(record);
+      const config = await providerConfig(record);
       if (!config.privacyAcknowledged)
         throw fail(409, 'Provider privacy warning has not been acknowledged.');
       const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
@@ -1548,7 +1545,7 @@ export async function registerRoutes(
           config,
           sourceFields: (source.profile as { fields: ProfileFieldForAI[] }).fields,
           targetFields: importJsonSchema(JSON.parse(target.schema_json)).fields,
-          businessContext: mappingBusinessContext(adapterId),
+          businessContext: await mappingBusinessContext(adapterId),
           ...(body.excludedFields ? { excludedFields: body.excludedFields } : {}),
           ...(body.excludedSamples ? { excludedSamples: body.excludedSamples } : {}),
         }),
@@ -1565,11 +1562,11 @@ export async function registerRoutes(
     };
     if (!body.previewFingerprint)
       throw fail(400, 'Approve the exact Privacy Preview before sending.');
-    const workspace = getAdapter(adapterId);
+    const workspace = await getAdapter(adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
-    const record = getAIProviderConfig(body.providerConfigId);
+    const record = await getAIProviderConfig(body.providerConfigId);
     if (!record) throw fail(404, 'Provider configuration not found.');
-    const config = providerConfig(record);
+    const config = await providerConfig(record);
     if (!config.privacyAcknowledged)
       throw fail(409, 'Provider privacy warning has not been acknowledged.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
@@ -1582,19 +1579,19 @@ export async function registerRoutes(
       config,
       sourceFields,
       targetFields,
-      businessContext: mappingBusinessContext(adapterId),
+      businessContext: await mappingBusinessContext(adapterId),
       ...(body.excludedFields ? { excludedFields: body.excludedFields } : {}),
       ...(body.excludedSamples ? { excludedSamples: body.excludedSamples } : {}),
     });
     if (preview.contextFingerprint !== body.previewFingerprint)
       throw fail(409, 'Privacy Preview changed. Review and approve the current payload.');
-    const duplicate = findActiveAIAnalysisTask({
+    const duplicate = await findActiveAIAnalysisTask({
       adapterId,
       providerConfigId: record.id,
       previewFingerprint: preview.contextFingerprint,
     });
     if (duplicate) return reply.status(202).send({ taskId: duplicate.id, duplicate: true });
-    const task = createAIAnalysisTask({
+    const task = await createAIAnalysisTask({
       adapterId,
       providerConfigId: record.id,
       previewFingerprint: preview.contextFingerprint,
@@ -1609,18 +1606,18 @@ export async function registerRoutes(
     return reply.status(202).send({ taskId: task.id });
   });
   app.get('/api/v1/ai/tasks/:taskId', async (request) => {
-    const task = getAIAnalysisTask((request.params as { taskId: string }).taskId);
+    const task = await getAIAnalysisTask((request.params as { taskId: string }).taskId);
     if (!task) throw fail(404, 'AI analysis task not found.');
-    return { ...publicAIAnalysisTask(task), traceId: task.traceId };
+    return { ...await publicAIAnalysisTask(task), traceId: task.traceId };
   });
   app.post('/api/v1/ai/tasks/:taskId/cancel', async (request) => {
-    const task = analysisTasks.cancel((request.params as { taskId: string }).taskId);
+    const task = await analysisTasks.cancel((request.params as { taskId: string }).taskId);
     if (!task) throw fail(404, 'AI analysis task not found.');
     return { id: task.id, status: task.status, stage: task.stage };
   });
   app.get('/api/v1/adapters/:adapterId/quality', async (request) => {
     const adapterId = (request.params as { adapterId: string }).adapterId;
-    const workspace = getAdapter(adapterId);
+    const workspace = await getAdapter(adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
     const target = workspace.target as { schema_json?: string } | null;
@@ -1661,7 +1658,7 @@ export async function registerRoutes(
     },
     async (request) => {
       const adapterId = (request.params as { adapterId: string }).adapterId;
-      const workspace = getAdapter(adapterId);
+      const workspace = await getAdapter(adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
       const input = request.body as QualityConfig;
       input.exceptions ??= qualityConfigFromDraft(workspace.draft).exceptions ?? [];
@@ -1684,7 +1681,7 @@ export async function registerRoutes(
       });
       if (!candidate.success)
         throw fail(400, `Invalid quality rule: ${candidate.error.issues[0]?.message}.`);
-      const saved = saveQualityConfig(adapterId, input);
+      const saved = await saveQualityConfig(adapterId, input);
       if (!saved) throw fail(404, 'Adapter not found.');
       return { config: input, savedAt: new Date().toISOString() };
     },
@@ -1706,10 +1703,10 @@ export async function registerRoutes(
     },
     async (request, reply) => {
       const contractId = (request.params as { contractId: string }).contractId;
-      const record = getContractVersion(contractId);
+      const record = await getContractVersion(contractId);
       if (!record || !['draft', 'in_review'].includes(record.status))
         throw fail(404, 'Mutable contract draft not found.');
-      const workspace = getAdapter(record.adapterId);
+      const workspace = await getAdapter(record.adapterId);
       if (!workspace || workspace.adapter.activeDraftVersionId !== contractId)
         throw fail(409, 'Exception must belong to the active draft version.');
       const body = request.body as { reconciliationId: string; reason: string };
@@ -1724,11 +1721,11 @@ export async function registerRoutes(
         requested_by: actor(request).id,
         requested_at: new Date().toISOString(),
       };
-      saveQualityConfig(record.adapterId, {
+      await saveQualityConfig(record.adapterId, {
         ...config,
         exceptions: [...(config.exceptions ?? []), exception],
       });
-      appendAudit(
+      await appendAudit(
         'reconciliation_exception.requested',
         'contract_version',
         contractId,
@@ -1755,10 +1752,10 @@ export async function registerRoutes(
     },
     async (request) => {
       const params = request.params as { contractId: string; exceptionId: string };
-      const record = getContractVersion(params.contractId);
+      const record = await getContractVersion(params.contractId);
       if (!record || !['draft', 'in_review'].includes(record.status))
         throw fail(404, 'Mutable contract draft not found.');
-      const workspace = getAdapter(record.adapterId);
+      const workspace = await getAdapter(record.adapterId);
       if (!workspace || workspace.adapter.activeDraftVersionId !== params.contractId)
         throw fail(409, 'Exception must belong to the active draft version.');
       const config = qualityConfigFromDraft(workspace.draft);
@@ -1771,11 +1768,11 @@ export async function registerRoutes(
         approved_by: actor(request).id,
         approved_at: new Date().toISOString(),
       };
-      saveQualityConfig(record.adapterId, {
+      await saveQualityConfig(record.adapterId, {
         ...config,
         exceptions: config.exceptions!.map((item) => (item.id === updated.id ? updated : item)),
       });
-      appendAudit(
+      await appendAudit(
         `reconciliation_exception.${body.decision}`,
         'contract_version',
         params.contractId,
@@ -1791,7 +1788,7 @@ export async function registerRoutes(
   );
   app.post('/api/v1/adapters/:adapterId/quality/fixtures/generate', async (request) => {
     const adapterId = (request.params as { adapterId: string }).adapterId;
-    const workspace = getAdapter(adapterId);
+    const workspace = await getAdapter(adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
     const source = workspace.sources.find((item) => item.status === 'ready' && item.profile);
     const target = workspace.target as { schema_json?: string } | null;
@@ -1819,7 +1816,7 @@ export async function registerRoutes(
     },
     async (request) => {
       const params = request.params as { adapterId: string; fixtureId: string };
-      const workspace = getAdapter(params.adapterId);
+      const workspace = await getAdapter(params.adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
       const config = qualityConfigFromDraft(workspace.draft);
       const fixture = config.fixtures.find((item) => item.id === params.fixtureId);
@@ -1834,7 +1831,7 @@ export async function registerRoutes(
         ...config,
         fixtures: config.fixtures.map((item) => (item.id === accepted.id ? accepted : item)),
       };
-      saveQualityConfig(params.adapterId, next);
+      await saveQualityConfig(params.adapterId, next);
       return { fixture: accepted, savedAt: new Date().toISOString() };
     },
   );
@@ -1865,7 +1862,7 @@ export async function registerRoutes(
     },
     async (request) => {
       const adapterId = (request.params as { adapterId: string }).adapterId;
-      const workspace = getAdapter(adapterId);
+      const workspace = await getAdapter(adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
       const body = request.body as {
         mappings: Array<Record<string, unknown>>;
@@ -1916,8 +1913,8 @@ export async function registerRoutes(
           throw fail(400, `A reason is required to ignore ${ignored.name}.`);
       }
       const current = contractForWorkspace(workspace);
-      assertExpectedDraftChecksum(request, current);
-      const saved = saveMappingDraft(adapterId, body, actor(request).id, {
+      await assertExpectedDraftChecksum(request, current);
+      const saved = await saveMappingDraft(adapterId, body, actor(request).id, {
         activeDraftVersionId: workspace.adapter.activeDraftVersionId,
         expectedDraftChecksum: contractChecksum(workspace.draft),
       });
@@ -1931,9 +1928,9 @@ export async function registerRoutes(
 
   app.get('/api/v1/adapters/:adapterId/versions', async (request) => {
     const adapterId = (request.params as { adapterId: string }).adapterId;
-    const workspace = getAdapter(adapterId);
+    const workspace = await getAdapter(adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
-    const versions = listContractVersions(adapterId);
+    const versions = await listContractVersions(adapterId);
     const draftRecord = versions.find((item) => item.id === workspace.adapter.activeDraftVersionId);
     const published = versions.find(
       (item) => item.id === workspace.adapter.latestPublishedVersionId,
@@ -1967,9 +1964,9 @@ export async function registerRoutes(
         draftChecksum: contractChecksum(current),
         changes,
         recommendation,
-        approvals: draftRecord ? listContractApprovals(draftRecord.id) : [],
+        approvals: draftRecord ? await listContractApprovals(draftRecord.id) : [],
         clarifications: draftRecord
-          ? listClarifications(draftRecord.id).map((clarification) =>
+          ? (await listClarifications(draftRecord.id)).map((clarification) =>
               sanitizeClarificationForBrowser(clarification, rawDataAccess),
             )
           : [],
@@ -1992,13 +1989,13 @@ export async function registerRoutes(
 
   app.post('/api/v1/contracts/:contractId/request-approval', async (request) => {
     const contractId = (request.params as { contractId: string }).contractId;
-    const record = getContractVersion(contractId);
+    const record = await getContractVersion(contractId);
     if (!record) throw fail(404, 'Contract draft not found.');
-    const workspace = getAdapter(record.adapterId);
+    const workspace = await getAdapter(record.adapterId);
     if (!workspace) throw fail(404, 'Adapter not found.');
-    assertActiveDraft(workspace, contractId);
-    const checksum = assertExpectedDraftChecksum(request, contractForWorkspace(workspace));
-    if (!requestContractApproval(contractId, actor(request).id))
+    await assertActiveDraft(workspace, contractId);
+    const checksum = await assertExpectedDraftChecksum(request, contractForWorkspace(workspace));
+    if (!await requestContractApproval(contractId, actor(request).id))
       throw fail(409, 'Only a mutable draft can enter review.');
     return {
       contractId,
@@ -2024,17 +2021,17 @@ export async function registerRoutes(
     async (request) => {
       const contractId = (request.params as { contractId: string }).contractId;
       const body = request.body as { decision: 'approved' | 'rejected'; comment: string };
-      const record = getContractVersion(contractId);
+      const record = await getContractVersion(contractId);
       if (!record || !['draft', 'in_review'].includes(record.status))
         throw fail(404, 'Mutable contract draft not found.');
-      const workspace = getAdapter(record.adapterId);
+      const workspace = await getAdapter(record.adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
-      assertActiveDraft(workspace, contractId);
-      const checksum = assertExpectedDraftChecksum(request, contractForWorkspace(workspace));
+      await assertActiveDraft(workspace, contractId);
+      const checksum = await assertExpectedDraftChecksum(request, contractForWorkspace(workspace));
       if (body.decision === 'rejected' && !body.comment.trim())
         throw fail(400, 'A rejection reason is required.');
       const currentActor = actor(request);
-      const settings = getWorkspaceSettings();
+      const settings = await getWorkspaceSettings();
       const selfApproval = settings.mode === 'personal' || record.createdBy === currentActor.id;
       if (
         settings.mode === 'team' &&
@@ -2043,7 +2040,7 @@ export async function registerRoutes(
         body.decision === 'approved'
       )
         throw fail(403, 'Four-eyes policy requires an approver other than the draft author.');
-      return recordContractApproval({
+      return await recordContractApproval({
         contractId,
         actorId: currentActor.id,
         actorRole: currentActor.role,
@@ -2077,15 +2074,15 @@ export async function registerRoutes(
         confirmedChange: 'patch' | 'minor' | 'major';
         overrideReason?: string;
       };
-      const record = getContractVersion(contractId);
+      const record = await getContractVersion(contractId);
       if (!record || !['draft', 'in_review'].includes(record.status))
         throw fail(404, 'Mutable contract draft not found.');
-      const workspace = getAdapter(record.adapterId);
+      const workspace = await getAdapter(record.adapterId);
       if (!workspace) throw fail(404, 'Adapter not found.');
-      assertActiveDraft(workspace, contractId);
+      await assertActiveDraft(workspace, contractId);
       const current = contractForWorkspace(workspace);
-      assertExpectedDraftChecksum(request, current);
-      const versions = listContractVersions(record.adapterId);
+      await assertExpectedDraftChecksum(request, current);
+      const versions = await listContractVersions(record.adapterId);
       const latest = versions.find(
         (item) => item.id === workspace.adapter.latestPublishedVersionId,
       );
@@ -2128,7 +2125,7 @@ export async function registerRoutes(
           409,
           `Publication has ${unresolved.length} unresolved required mapping${unresolved.length === 1 ? '' : 's'}.`,
         );
-      const openClarifications = listClarifications(contractId).filter(
+      const openClarifications = (await listClarifications(contractId)).filter(
         (item) => item.status === 'open',
       );
       if (openClarifications.length)
@@ -2137,9 +2134,9 @@ export async function registerRoutes(
           `Publication has ${openClarifications.length} unresolved clarification${openClarifications.length === 1 ? '' : 's'}.`,
         );
       const draftChecksum = contractChecksum(current);
-      const approvals = effectiveApprovals(listContractApprovals(contractId), draftChecksum);
-      const settings = getWorkspaceSettings();
-      if (!approvalSatisfied(settings.mode, settings.policy.approval, record.createdBy, approvals))
+      const approvals = await effectiveApprovals(await listContractApprovals(contractId), draftChecksum);
+      const settings = await getWorkspaceSettings();
+      if (!await approvalSatisfied(settings.mode, settings.policy.approval, record.createdBy, approvals))
         throw fail(409, `Approval policy ${settings.policy.approval} is not satisfied.`);
       const publishedContract: Contract = {
         ...current,
@@ -2162,7 +2159,7 @@ export async function registerRoutes(
           runtime_major: 1,
         },
       };
-      const result = publishContractVersion({
+      const result = await publishContractVersion({
         contractId,
         semanticVersion: body.semanticVersion,
         contract: publishedContract as unknown as Record<string, unknown>,
@@ -2207,7 +2204,7 @@ export async function registerRoutes(
     },
     async (request, reply) => {
       const contractId = (request.params as { contractId: string }).contractId;
-      const record = getContractVersion(contractId);
+      const record = await getContractVersion(contractId);
       if (!record || !['draft', 'in_review'].includes(record.status))
         throw fail(404, 'Mutable contract draft not found.');
       const body = request.body as {
@@ -2220,7 +2217,7 @@ export async function registerRoutes(
       };
       if (!['string', 'number', 'boolean'].includes(body.responseSchema.type ?? ''))
         throw fail(400, 'Clarification response type must be string, number, or boolean.');
-      const clarification = createClarification({
+      const clarification = await createClarification({
         contractId,
         ...(body.mappingRuleId ? { mappingRuleId: body.mappingRuleId } : {}),
         question: body.question,
@@ -2237,7 +2234,7 @@ export async function registerRoutes(
   );
 
   app.get('/api/v1/contracts/:contractId/clarifications', async (request) =>
-    listClarifications((request.params as { contractId: string }).contractId).map(
+    (await listClarifications((request.params as { contractId: string }).contractId)).map(
       (clarification) =>
         sanitizeClarificationForBrowser(clarification, actor(request).rawDataAccess),
     ),
@@ -2248,14 +2245,14 @@ export async function registerRoutes(
     const format = ((request.query as { format?: string }).format ?? 'html') as
       'html' | 'markdown' | 'json';
     if (!['html', 'markdown', 'json'].includes(format)) throw fail(400, 'Unknown packet format.');
-    const record = getContractVersion(contractId);
+    const record = await getContractVersion(contractId);
     if (!record) throw fail(404, 'Contract not found.');
-    const items = clarificationItemsForPacket(
-      listClarifications(contractId).map((clarification) =>
+    const items = await clarificationItemsForPacket(
+      (await listClarifications(contractId)).map((clarification) =>
         sanitizeClarificationForBrowser(clarification, actor(request).rawDataAccess),
       ),
     );
-    appendAudit(
+    await appendAudit(
       'clarification.exported',
       'contract_version',
       contractId,
@@ -2287,8 +2284,8 @@ export async function registerRoutes(
     { schema: { body: { type: 'object', required: ['answers'] } } },
     async (request) => {
       const contractId = (request.params as { contractId: string }).contractId;
-      const records = listClarifications(contractId);
-      const draft = getContractVersion(contractId);
+      const records = await listClarifications(contractId);
+      const draft = await getContractVersion(contractId);
       if (!draft) throw fail(404, 'Contract draft not found.');
       const expectedDecisionStateChecksum = contractChecksum({
         draft: draft.contract,
@@ -2300,10 +2297,10 @@ export async function registerRoutes(
         })),
       });
       const answers = validateClarificationAnswers(
-        clarificationItemsForPacket(records),
+        await clarificationItemsForPacket(records),
         request.body,
       );
-      const saved = saveClarificationAnswers(contractId, answers, actor(request).id, {
+      const saved = await saveClarificationAnswers(contractId, answers, actor(request).id, {
         expectedDecisionStateChecksum,
       });
       return {
@@ -2333,14 +2330,14 @@ export async function registerRoutes(
     },
     async (request) => {
       const contractId = (request.params as { contractId: string }).contractId;
-      const published = getContractVersion(contractId);
+      const published = await getContractVersion(contractId);
       if (!published || !['published', 'superseded'].includes(published.status))
         throw fail(404, 'Published contract not found.');
       if (!published.sourceArtifactId)
         throw fail(409, 'Published contract has no source profile baseline.');
-      const previous = getSourceArtifact(published.sourceArtifactId);
+      const previous = await getSourceArtifact(published.sourceArtifactId);
       const sourceId = (request.body as { sourceArtifactId: string }).sourceArtifactId;
-      const current = getSourceArtifact(sourceId);
+      const current = await getSourceArtifact(sourceId);
       if (!previous?.profile || !current?.profile || current.status !== 'ready')
         throw fail(409, 'Drift requires ready baseline and comparison profiles.');
       const parsed = contractSchema.parse(published.contract);
@@ -2349,7 +2346,7 @@ export async function registerRoutes(
         current.profile as DriftProfile,
         [...new Set(parsed.mappings.flatMap((mapping) => mapping.sources))],
       );
-      const draft = createDriftDraft({
+      const draft = await createDriftDraft({
         publishedContractId: contractId,
         sourceArtifactId: sourceId,
         report,
@@ -2377,13 +2374,13 @@ export async function registerRoutes(
     },
     async (request, reply) => {
       const contractId = (request.params as { contractId: string }).contractId;
-      if (!getContractVersion(contractId)) throw fail(404, 'Contract version not found.');
+      if (!await getContractVersion(contractId)) throw fail(404, 'Contract version not found.');
       const idempotencyKey = request.headers['idempotency-key'];
       if (Array.isArray(idempotencyKey) || (idempotencyKey && idempotencyKey.length > 200)) {
         throw fail(400, 'Idempotency-Key must be at most 200 characters.');
       }
       if (idempotencyKey) {
-        const existing = getExecutionByIdempotencyKey(idempotencyKey);
+        const existing = await getExecutionByIdempotencyKey(idempotencyKey);
         if (existing) return reply.status(202).send(presentExecutionForBrowser(existing));
       }
       if (!request.isMultipart()) throw fail(400, 'Expected a multipart execution input.');
@@ -2398,7 +2395,7 @@ export async function registerRoutes(
       };
       const tempPath = resolve(morphismHome(), 'temp', `execution_${randomUUID()}`);
       writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
-      const execution = createExecution({
+      const execution = await createExecution({
         contractVersionId: contractId,
         inputPath: tempPath,
         inputFilename: filename,
@@ -2418,12 +2415,12 @@ export async function registerRoutes(
   );
 
   app.get('/api/v1/executions', async (request) =>
-    listExecutions(Number((request.query as { limit?: string }).limit ?? 100)).map(
+    (await listExecutions(Number((request.query as { limit?: string }).limit ?? 100))).map(
       presentExecutionForBrowser,
     ),
   );
   app.get('/api/v1/executions/:executionId', async (request) => {
-    const result = getExecution((request.params as { executionId: string }).executionId);
+    const result = await getExecution((request.params as { executionId: string }).executionId);
     if (!result) throw fail(404, 'Execution not found.');
     return presentExecutionForBrowser(result);
   });
@@ -2449,7 +2446,7 @@ export async function registerRoutes(
       },
     },
     async (request, reply) => {
-      const source = getExecution((request.params as { executionId: string }).executionId);
+      const source = await getExecution((request.params as { executionId: string }).executionId);
       if (!source?.rejectedPath || !existsSync(source.rejectedPath))
         throw fail(409, 'This execution has no retained failed rows.');
       const body = request.body as {
@@ -2459,7 +2456,7 @@ export async function registerRoutes(
       };
       const inputPath = resolve(morphismHome(), 'temp', `rerun_${randomUUID()}.json`);
       copyFileSync(source.rejectedPath, inputPath);
-      const execution = createExecution({
+      const execution = await createExecution({
         contractVersionId: body.contractVersionId,
         inputPath,
         inputFilename: `${source.id}.rejected.json`,
@@ -2472,7 +2469,7 @@ export async function registerRoutes(
         unlinkSync(inputPath);
         throw fail(404, 'Rerun contract version not found.');
       }
-      appendAudit(
+      await appendAudit(
         'execution.failed_rows_rerun',
         'execution',
         execution.id,
@@ -2484,7 +2481,7 @@ export async function registerRoutes(
   );
   app.get('/api/v1/executions/:executionId/artifacts/:kind', async (request, reply) => {
     const params = request.params as { executionId: string; kind: string };
-    const execution = getExecution(params.executionId);
+    const execution = await getExecution(params.executionId);
     if (!execution) throw fail(404, 'Execution not found.');
     const artifacts: Record<string, { path: string | null; type: string; name: string }> = {
       output: {
@@ -2519,7 +2516,7 @@ export async function registerRoutes(
   });
   app.delete('/api/v1/executions/:executionId', async (request, reply) => {
     const executionId = (request.params as { executionId: string }).executionId;
-    const paths = executionArtifactPaths(executionId);
+    const paths = await executionArtifactPaths(executionId);
     if (!paths) throw fail(404, 'Execution not found.');
     paths.forEach((path) => {
       try {
@@ -2528,13 +2525,13 @@ export async function registerRoutes(
         /* already removed */
       }
     });
-    if (!deleteExecution(executionId, actor(request).id)) throw fail(404, 'Execution not found.');
+    if (!await deleteExecution(executionId, actor(request).id)) throw fail(404, 'Execution not found.');
     return reply.status(204).send();
   });
 
   app.post('/api/v1/contracts/:contractId/export', async (request, reply) => {
     const contractId = (request.params as { contractId: string }).contractId;
-    const record = getContractVersion(contractId);
+    const record = await getContractVersion(contractId);
     if (!record || record.status !== 'published')
       throw fail(409, 'Only a published contract can export a production adapter.');
     const parsed = contractSchema.safeParse(record.contract);
@@ -2545,7 +2542,7 @@ export async function registerRoutes(
     const directory = resolve(morphismHome(), 'exports', exportId);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeAdapterBundle(directory, files);
-    appendAudit(
+    await appendAudit(
       'contract.exported',
       'contract_version',
       contractId,
@@ -2567,7 +2564,7 @@ export async function registerRoutes(
       query.includeProfileValues === true || query.includeProfileValues === 'true';
     if (includeProfileValues && !actor(request).rawDataAccess)
       throw fail(403, 'Raw-data access is required for value-bearing project exports.');
-    const bundle = exportProjectBundle(projectId, { includeProfileValues });
+    const bundle = await exportProjectBundle(projectId, { includeProfileValues });
     if (!bundle) throw fail(404, 'Project not found.');
     return reply
       .type('application/json')
@@ -2583,7 +2580,7 @@ export async function registerRoutes(
     },
     async (request, reply) => {
       try {
-        return reply.status(201).send(importProjectBundle(request.body, actor(request).id));
+        return reply.status(201).send(await importProjectBundle(request.body, actor(request).id));
       } catch (error) {
         throw fail(400, error instanceof Error ? error.message : 'Project bundle import failed.');
       }
@@ -2594,7 +2591,7 @@ export async function registerRoutes(
     reply
       .type('application/json')
       .header('content-disposition', 'attachment; filename="morphism-support-bundle.json"')
-      .send(createSupportBundle(actor(request).id)),
+      .send(await createSupportBundle(actor(request).id)),
   );
 
   app.get('/api/v1/audit', async (request, reply) => {
@@ -2605,7 +2602,7 @@ export async function registerRoutes(
       limit?: string;
       format?: 'json' | 'csv';
     };
-    const result = listAuditEvents({
+    const result = await listAuditEvents({
       ...(query.action ? { action: query.action } : {}),
       ...(query.subjectId ? { subjectId: query.subjectId } : {}),
       ...(query.before ? { before: query.before } : {}),
