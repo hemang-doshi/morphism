@@ -17,7 +17,7 @@ import {
   listIntegrationPresentationSnapshots,
   listIntegrationRules,
   listIntegrationVerificationRuns,
-  openDatabase,
+  queryGet,
   saveClarificationAnswers,
   saveMappingDraft,
   type AIProviderConfigRecord,
@@ -111,12 +111,11 @@ export const integrationCapabilities: IntegrationCapabilities =
     liveVerification: false,
     packageDownload: true,
   });
-
-export function onboardingStatus(
+export async function onboardingStatus(
   currentProviderRevision: (record: AIProviderConfigRecord) => string | undefined,
-): OnboardingStatus {
-  const providers = listAIProviderConfigs();
-  const calls = listAICalls();
+): Promise<OnboardingStatus> {
+  const providers = await listAIProviderConfigs();
+  const calls = await listAICalls();
   const verifiedRevisions = new Set(
     calls
       .filter((call) => call.task === 'connection_test' && call.status === 'received')
@@ -127,17 +126,19 @@ export function onboardingStatus(
           : [];
       }),
   );
-  const providerConfigured = providers.some(
-    (provider) => {
-      const revision = currentProviderRevision(provider);
-      return Boolean(revision && verifiedRevisions.has(`${provider.id}:${revision}`));
-    },
-  );
-  const integrations = listIntegrationRecords(true);
-  const hasRecoverableCreationDraft = integrations.some((integration) => {
-    const draft = getIntegrationCreationDraft(integration.id);
-    return Boolean(draft && !draft.completedAt);
+  const providerConfigured = providers.some((provider) => {
+    const revision = currentProviderRevision(provider);
+    return Boolean(revision && verifiedRevisions.has(`${provider.id}:${revision}`));
   });
+  const integrations = await listIntegrationRecords(true);
+  let hasRecoverableCreationDraft = false;
+  for (const integration of integrations) {
+    const draft = await getIntegrationCreationDraft(integration.id);
+    if (draft && !draft.completedAt) {
+      hasRecoverableCreationDraft = true;
+      break;
+    }
+  }
   return onboardingStatusSchema.parse({
     providerConfigured,
     providerCount: providers.length,
@@ -151,7 +152,7 @@ export function onboardingStatus(
   });
 }
 
-type IntegrationWorkspace = NonNullable<ReturnType<typeof getAdapter>>;
+type IntegrationWorkspace = NonNullable<Awaited<ReturnType<typeof getAdapter>>>;
 type DecisionContext = {
   draft: unknown;
   target: unknown;
@@ -177,9 +178,8 @@ type ManualMappingAnswer = {
   source: string;
   operation: ManualMappingOperation;
 };
-
-function activeSourceNames(workspace: IntegrationWorkspace): string[] {
-  const activeVersion = getContractVersion(workspace.adapter.activeDraftVersionId);
+async function activeSourceNames(workspace: IntegrationWorkspace): Promise<string[]> {
+  const activeVersion = await getContractVersion(workspace.adapter.activeDraftVersionId);
   const source =
     workspace.sources.find((item) => item.id === activeVersion?.sourceArtifactId) ??
     workspace.sources.find((item) => item.status === 'ready' && item.profile);
@@ -199,16 +199,16 @@ function activeSourceNames(workspace: IntegrationWorkspace): string[] {
   ];
 }
 
-function decisionContext(workspace: IntegrationWorkspace): DecisionContext {
+async function decisionContext(workspace: IntegrationWorkspace): Promise<DecisionContext> {
   return {
     draft: workspace.draft,
     target: workspace.target,
-    sourceNames: activeSourceNames(workspace),
+    sourceNames: await activeSourceNames(workspace),
     validateMappings: true,
   };
 }
 
-function destinationFieldNames(context: DecisionContext): Set<string> {
+async function destinationFieldNames(context: DecisionContext): Promise<Set<string>> {
   const target =
     context.target && typeof context.target === 'object'
       ? (context.target as { schema_json?: unknown })
@@ -221,9 +221,9 @@ function destinationFieldNames(context: DecisionContext): Set<string> {
   }
 }
 
-function transformSourceNames(transform: unknown): string[] {
+async function transformSourceNames(transform: unknown): Promise<string[]> {
   const names = new Set<string>();
-  const visit = (value: unknown) => {
+  const visit = async (value: unknown) => {
     if (!value || typeof value !== 'object') return;
     if (Array.isArray(value)) {
       for (const item of value) visit(item);
@@ -237,17 +237,17 @@ function transformSourceNames(transform: unknown): string[] {
   return [...names];
 }
 
-function mappingValidationMessage(
+async function mappingValidationMessage(
   context: DecisionContext,
   mapping: unknown,
-): string | null {
+): Promise<string | null> {
   const parsed = mappingSchema.safeParse(mapping);
   if (!parsed.success) return 'This mapping is incomplete and must be corrected.';
-  if (!destinationFieldNames(context).has(parsed.data.target))
+  if (!(await destinationFieldNames(context)).has(parsed.data.target))
     return `Mapping references unknown destination field ${parsed.data.target}.`;
   const knownSources = new Set(context.sourceNames);
   const declaredSources = new Set(parsed.data.sources);
-  const transformSources = new Set(transformSourceNames(parsed.data.transform));
+  const transformSources = new Set(await transformSourceNames(parsed.data.transform));
   const unknownSource = [...new Set([...declaredSources, ...transformSources])].find(
     (source) => !knownSources.has(source),
   );
@@ -260,7 +260,7 @@ function mappingValidationMessage(
   return null;
 }
 
-function parseManualMappingAnswer(value: unknown): ManualMappingAnswer | undefined {
+async function parseManualMappingAnswer(value: unknown): Promise<ManualMappingAnswer | undefined> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort();
@@ -280,7 +280,7 @@ function parseManualMappingAnswer(value: unknown): ManualMappingAnswer | undefin
   };
 }
 
-function manualTransform(answer: ManualMappingAnswer): TransformNode {
+async function manualTransform(answer: ManualMappingAnswer): Promise<TransformNode> {
   const input: TransformNode = { op: 'field', name: answer.source };
   if (answer.operation === 'identity') return { op: 'identity', input };
   if (answer.operation.startsWith('cast_'))
@@ -299,17 +299,17 @@ function manualTransform(answer: ManualMappingAnswer): TransformNode {
   };
 }
 
-function materializeManualMapping(
+async function materializeManualMapping(
   workspace: IntegrationWorkspace,
   input: { id: string; target: string; answer: unknown },
 ) {
-  const answer = parseManualMappingAnswer(input.answer);
+  const answer = await parseManualMappingAnswer(input.answer);
   if (!answer)
     return {
       error:
         'Choose one profiled source field and one supported transformation before saving this mapping.',
     } as const;
-  const transform = manualTransform(answer);
+  const transform = await manualTransform(answer);
   const identity = answer.operation === 'identity';
   const mapping = {
     id: input.id,
@@ -321,23 +321,24 @@ function materializeManualMapping(
     reversible: identity ? ('full' as const) : ('none' as const),
     lossy: !identity,
   };
-  const error = mappingValidationMessage(decisionContext(workspace), mapping);
+  const error = await mappingValidationMessage(await decisionContext(workspace), mapping);
   return error ? ({ error } as const) : ({ data: mappingSchema.parse(mapping) } as const);
 }
 
-function mappingDecisions(
+async function mappingDecisions(
   integrationId: string,
   context: DecisionContext,
-): IntegrationDecision[] {
+): Promise<IntegrationDecision[]> {
   const draft = context.draft;
   const contract = draft && typeof draft === 'object' ? (draft as Record<string, unknown>) : {};
   const mappings = Array.isArray(contract.mappings) ? contract.mappings : [];
   const availableSources = context.sourceNames;
-  return mappings.flatMap((item) => {
-    if (!item || typeof item !== 'object') return [];
+  const resultList: IntegrationDecision[] = [];
+  for (const item of mappings) {
+    if (!item || typeof item !== 'object') continue;
     const mapping = item as Record<string, unknown>;
     const status = String(mapping.status ?? 'unresolved');
-    if (['approved', 'rejected', 'intentionally_ignored', 'deprecated'].includes(status)) return [];
+    if (['approved', 'rejected', 'intentionally_ignored', 'deprecated'].includes(status)) continue;
     const id = String(mapping.id ?? mapping.target ?? 'unknown');
     const target = String(mapping.target ?? 'Unresolved target');
     const blocking = ['unresolved', 'unmapped', 'invalid', 'needs_clarification'].includes(status);
@@ -369,7 +370,7 @@ function mappingDecisions(
                 ? 'missing_context'
                 : 'semantic_conflict';
     const validationIssue = context.validateMappings
-      ? mappingValidationMessage(context, mapping)
+      ? await mappingValidationMessage(context, mapping)
       : null;
     const canAccept = ['suggested', 'reviewed'].includes(status) && !validationIssue;
     const accept = {
@@ -384,7 +385,7 @@ function mappingDecisions(
       description: 'Replace the proposal with a source and a closed transformation.',
       recommended: false,
     };
-    return [
+    resultList.push(
       integrationDecisionSchema.parse({
         id: `mapping:${id}`,
         integrationId,
@@ -438,9 +439,10 @@ function mappingDecisions(
         ],
         affectedArtifacts: [{ kind: 'mapping', id }],
         canPromoteToRule: false,
-      }),
-    ];
-  });
+      })
+    );
+  }
+  return resultList;
 }
 
 function requiredJsonSchemaPaths(schema: unknown, prefix = ''): string[] {
@@ -464,10 +466,10 @@ function requiredJsonSchemaPaths(schema: unknown, prefix = ''): string[] {
   });
 }
 
-function requiredTargetDecisions(
+async function requiredTargetDecisions(
   integrationId: string,
   context: DecisionContext,
-): IntegrationDecision[] {
+): Promise<IntegrationDecision[]> {
   const draft =
     context.draft && typeof context.draft === 'object'
       ? (context.draft as Record<string, unknown>)
@@ -551,15 +553,14 @@ function requiredTargetDecisions(
       }),
     );
 }
-
-export function integrationDecisions(
+export async function integrationDecisions(
   integrationId: string,
   rawDataAccess = true,
-): IntegrationDecision[] | undefined {
-  const workspace = getAdapter(integrationId);
+): Promise<IntegrationDecision[] | undefined> {
+  const workspace = await getAdapter(integrationId);
   if (!workspace) return undefined;
-  const context = decisionContext(workspace);
-  const openClarifications = listClarifications(workspace.adapter.activeDraftVersionId)
+  const context = await decisionContext(workspace);
+  const openClarifications = (await listClarifications(workspace.adapter.activeDraftVersionId))
     .map((item) => sanitizeClarificationForBrowser(item, rawDataAccess))
     .filter((item) => item.status === 'open');
   const clarificationTargets = new Set(
@@ -567,10 +568,10 @@ export function integrationDecisions(
       Array.isArray(item.context.targets) ? item.context.targets.map(String) : [],
     ),
   );
-  const mappingItems = mappingDecisions(integrationId, context).filter(
+  const mappingItems = (await mappingDecisions(integrationId, context)).filter(
     (item) => !item.destinationRefs.some((reference) => clarificationTargets.has(reference.path)),
   );
-  const requiredTargetItems = requiredTargetDecisions(integrationId, context).filter(
+  const requiredTargetItems = (await requiredTargetDecisions(integrationId, context)).filter(
     (item) => !item.destinationRefs.some((reference) => clarificationTargets.has(reference.path)),
   );
   const clarificationItems = openClarifications
@@ -614,11 +615,10 @@ export function integrationDecisions(
     );
   return [...mappingItems, ...requiredTargetItems, ...clarificationItems];
 }
-
-function decisionStateChecksum(integrationId: string, draft: unknown): string {
-  const integration = getIntegrationRecord(integrationId);
+async function decisionStateChecksum(integrationId: string, draft: unknown): Promise<string> {
+  const integration = await getIntegrationRecord(integrationId);
   if (!integration) return contractChecksum(draft);
-  const clarifications = listClarifications(integration.activeDraftVersionId).map((item) => ({
+  const clarifications = (await listClarifications(integration.activeDraftVersionId)).map((item) => ({
     id: item.id,
     status: item.status,
     answeredAt: item.answeredAt,
@@ -626,13 +626,12 @@ function decisionStateChecksum(integrationId: string, draft: unknown): string {
   }));
   return contractChecksum({ draft, clarifications });
 }
-
-export function integrationDecisionState(integrationId: string, rawDataAccess = true) {
-  const workspace = getAdapter(integrationId);
+export async function integrationDecisionState(integrationId: string, rawDataAccess = true) {
+  const workspace = await getAdapter(integrationId);
   if (!workspace) return undefined;
   return integrationDecisionStateSchema.parse({
-    items: integrationDecisions(integrationId, rawDataAccess) ?? [],
-    draftChecksum: decisionStateChecksum(integrationId, workspace.draft),
+    items: await integrationDecisions(integrationId, rawDataAccess) ?? [],
+    draftChecksum: await decisionStateChecksum(integrationId, workspace.draft),
   });
 }
 
@@ -645,15 +644,15 @@ export type DecisionResolutionApplication =
     }
   | { kind: 'success'; value: DecisionResolutionResult };
 
-export function resolveIntegrationDecision(input: {
+export async function resolveIntegrationDecision(input: {
   integrationId: string;
   decisionId: string;
   resolution: DecisionResolution;
   actorId: string;
-}): DecisionResolutionApplication {
-  const workspace = getAdapter(input.integrationId);
+}): Promise<DecisionResolutionApplication> {
+  const workspace = await getAdapter(input.integrationId);
   if (!workspace) return { kind: 'not_found' };
-  const before = integrationDecisionState(input.integrationId)!;
+  const before = (await integrationDecisionState(input.integrationId))!;
   const currentDecision = before.items.find((item) => item.id === input.decisionId) ?? null;
   if (before.draftChecksum !== input.resolution.expectedDraftChecksum)
     return {
@@ -693,9 +692,9 @@ export function resolveIntegrationDecision(input: {
   const ignoredSources = Array.isArray(draft.ignoredSources)
     ? (draft.ignoredSources as Array<{ name: string; reason?: string }>)
     : [];
-  const persistMappings = (nextMappings: unknown[]) =>
+  const persistMappings = async (nextMappings: unknown[]) =>
     Boolean(
-      saveMappingDraft(
+      await saveMappingDraft(
         input.integrationId,
         { mappings: nextMappings, ignoredSources },
         input.actorId,
@@ -719,11 +718,11 @@ export function resolveIntegrationDecision(input: {
     let updated: unknown;
     if (input.resolution.optionId === 'accept') {
       updated = { ...existing, status: 'approved', locked: true };
-      const validationIssue = mappingValidationMessage(decisionContext(workspace), updated);
+      const validationIssue = await mappingValidationMessage(await decisionContext(workspace), updated);
       if (validationIssue) return { kind: 'invalid', message: validationIssue };
       updated = mappingSchema.parse(updated);
     } else if (input.resolution.optionId === 'correct') {
-      const materialized = materializeManualMapping(workspace, {
+      const materialized = await materializeManualMapping(workspace, {
         id: mappingId,
         target: String(existing.target ?? ''),
         answer: input.resolution.answer,
@@ -733,12 +732,12 @@ export function resolveIntegrationDecision(input: {
     } else return { kind: 'invalid', message: 'Mapping decision option is invalid.' };
     const nextMappings = [...mappings];
     nextMappings[index] = updated;
-    if (!persistMappings(nextMappings)) return { kind: 'not_found' };
+    if (!await persistMappings(nextMappings)) return { kind: 'not_found' };
   } else if (input.decisionId.startsWith('target:')) {
     if (input.resolution.optionId !== 'map_source')
       return { kind: 'invalid', message: 'Required target decision option is invalid.' };
     const target = input.decisionId.slice('target:'.length);
-    const materialized = materializeManualMapping(workspace, {
+    const materialized = await materializeManualMapping(workspace, {
       id: `manual:${target}`,
       target,
       answer: input.resolution.answer,
@@ -750,12 +749,12 @@ export function resolveIntegrationDecision(input: {
         typeof mapping !== 'object' ||
         String((mapping as Record<string, unknown>).target) !== target,
     );
-    if (!persistMappings([...nextMappings, materialized.data])) return { kind: 'not_found' };
+    if (!await persistMappings([...nextMappings, materialized.data])) return { kind: 'not_found' };
   } else if (input.decisionId.startsWith('clarification:')) {
     if (input.resolution.optionId !== 'answer' || input.resolution.answer === undefined)
       return { kind: 'invalid', message: 'A clarification answer is required.' };
     const clarificationId = input.decisionId.slice('clarification:'.length);
-    const clarification = listClarifications(workspace.adapter.activeDraftVersionId).find(
+    const clarification = (await listClarifications(workspace.adapter.activeDraftVersionId)).find(
       (item) => item.id === clarificationId && item.status === 'open',
     );
     if (!clarification) return { kind: 'not_found' };
@@ -779,7 +778,7 @@ export function resolveIntegrationDecision(input: {
           },
         ],
       });
-      saveClarificationAnswers(
+      await saveClarificationAnswers(
         workspace.adapter.activeDraftVersionId,
         answers,
         input.actorId,
@@ -793,7 +792,7 @@ export function resolveIntegrationDecision(input: {
     }
   } else return { kind: 'not_found' };
 
-  const after = integrationDecisionState(input.integrationId)!;
+  const after = (await integrationDecisionState(input.integrationId))!;
   return {
     kind: 'success',
     value: decisionResolutionResultSchema.parse({
@@ -803,14 +802,13 @@ export function resolveIntegrationDecision(input: {
     }),
   };
 }
-
-export function integrationReadiness(integrationId: string): IntegrationReadiness | undefined {
-  const record = getIntegrationRecord(integrationId);
-  const workspace = getAdapter(integrationId);
+export async function integrationReadiness(integrationId: string): Promise<IntegrationReadiness | undefined> {
+  const record = await getIntegrationRecord(integrationId);
+  const workspace = await getAdapter(integrationId);
   if (!record || !workspace) return undefined;
-  const decisions = integrationDecisions(integrationId) ?? [];
-  const facts = getIntegrationOperationalFacts(integrationId);
-  const versions = listContractVersions(integrationId);
+  const decisions = await integrationDecisions(integrationId) ?? [];
+  const facts = await getIntegrationOperationalFacts(integrationId);
+  const versions = await listContractVersions(integrationId);
   const approved = versions.find((version) => version.status === 'published');
   const active = versions.find((version) => version.id === record.activeDraftVersionId);
   const setupComplete =
@@ -844,9 +842,8 @@ export function integrationReadiness(integrationId: string): IntegrationReadines
     liveVerificationPassed: false,
   });
 }
-
-function endpointSummaries(integrationId: string) {
-  const workspace = getAdapter(integrationId);
+async function endpointSummaries(integrationId: string) {
+  const workspace = await getAdapter(integrationId);
   if (!workspace) return { source: null, destination: null };
   const source = workspace.sources.find((item) => item.status === 'ready') ?? workspace.sources[0];
   const target = workspace.target as Record<string, unknown> | null;
@@ -859,17 +856,16 @@ function endpointSummaries(integrationId: string) {
       : null,
   };
 }
-
-export function integrationSummary(record: IntegrationRecord): IntegrationSummary {
-  const readiness = integrationReadiness(record.id)!;
-  const endpoints = endpointSummaries(record.id);
-  const active = getContractVersion(record.activeDraftVersionId);
+export async function integrationSummary(record: IntegrationRecord): Promise<IntegrationSummary> {
+  const readiness = (await integrationReadiness(record.id))!;
+  const endpoints = await endpointSummaries(record.id);
+  const active = await getContractVersion(record.activeDraftVersionId);
   const approved = record.latestPublishedVersionId
-    ? getContractVersion(record.latestPublishedVersionId)
+    ? await getContractVersion(record.latestPublishedVersionId)
     : undefined;
-  const facts = getIntegrationOperationalFacts(record.id);
+  const facts = await getIntegrationOperationalFacts(record.id);
   const exportEvent = approved
-    ? listAuditEvents({ action: 'contract.exported', subjectId: approved.id, limit: 1 }).events[0]
+    ? (await listAuditEvents({ action: 'contract.exported', subjectId: approved.id, limit: 1 })).events[0]
     : undefined;
   return integrationSummarySchema.parse({
     id: record.id,
@@ -891,11 +887,11 @@ export function integrationSummary(record: IntegrationRecord): IntegrationSummar
     updatedAt: record.updatedAt,
   });
 }
-
-export function listIntegrationSummaries(projectId?: string): IntegrationSummary[] {
-  return listIntegrationPresentationSnapshots()
-    .filter((snapshot) => !projectId || snapshot.record.projectId === projectId)
-    .map((snapshot) => {
+export async function listIntegrationSummaries(projectId?: string): Promise<IntegrationSummary[]> {
+  const snapshots = (await listIntegrationPresentationSnapshots())
+    .filter((snapshot) => !projectId || snapshot.record.projectId === projectId);
+  return Promise.all(
+    snapshots.map(async (snapshot) => {
       const source =
         snapshot.draft.source && typeof snapshot.draft.source === 'object'
           ? (snapshot.draft.source as { fields?: unknown }).fields
@@ -909,8 +905,8 @@ export function listIntegrationSummaries(projectId?: string): IntegrationSummary
             : [],
         validateMappings: false,
       };
-      const mappingItems = mappingDecisions(snapshot.record.id, summaryContext);
-      const requiredTargetItems = requiredTargetDecisions(snapshot.record.id, summaryContext);
+      const mappingItems = await mappingDecisions(snapshot.record.id, summaryContext);
+      const requiredTargetItems = await requiredTargetDecisions(snapshot.record.id, summaryContext);
       const openDecisionCount =
         mappingItems.length + requiredTargetItems.length + snapshot.openClarificationCount;
       const warningCount = [...mappingItems, ...requiredTargetItems].filter(
@@ -964,40 +960,33 @@ export function listIntegrationSummaries(projectId?: string): IntegrationSummary
         lastExportedAt: snapshot.lastExportedAt,
         updatedAt: snapshot.record.updatedAt,
       });
-    });
+    })
+  );
 }
-
-export function integrationDetail(integrationId: string): IntegrationDetail | undefined {
-  const record = getIntegrationRecord(integrationId);
+export async function integrationDetail(integrationId: string): Promise<IntegrationDetail | undefined> {
+  const record = await getIntegrationRecord(integrationId);
   if (!record) return undefined;
   return integrationDetailSchema.parse({
-    ...integrationSummary(record),
-    readiness: integrationReadiness(integrationId),
+    ...await integrationSummary(record),
+    readiness: await integrationReadiness(integrationId),
     capabilities: integrationCapabilities,
   });
 }
 
-export function latestIntegrationBuildTask(
+export async function latestIntegrationBuildTask(
   integrationId: string,
-): AIAnalysisTaskRecord | undefined {
-  const { sqlite } = openDatabase();
-  let taskId: string | undefined;
-  try {
-    const row = sqlite
-      .prepare(
-        `SELECT id
-           FROM ai_analysis_tasks
-          WHERE adapter_id=?
-            AND json_type(exclusions_json, '$.integrationBuild')='object'
-          ORDER BY created_at DESC, id DESC
-          LIMIT 1`,
-      )
-      .get(integrationId) as { id: string } | undefined;
-    taskId = row?.id;
-  } finally {
-    sqlite.close();
-  }
-  return taskId ? getAIAnalysisTask(taskId) : undefined;
+): Promise<AIAnalysisTaskRecord | undefined> {
+  const row = await queryGet(
+    `SELECT id
+       FROM ai_analysis_tasks
+      WHERE adapter_id=?
+        AND (exclusions_json::jsonb -> 'integrationBuild') IS NOT NULL
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [integrationId],
+  ) as { id: string } | undefined;
+  const taskId = row?.id;
+  return taskId ? await getAIAnalysisTask(taskId) : undefined;
 }
 
 const activityTitles: Record<string, string> = {
@@ -1033,27 +1022,32 @@ const activityTitles: Record<string, string> = {
   'execution.deleted': 'Execution deleted',
 };
 
-function auditMetadata(value: unknown): Record<string, unknown> {
+async function auditMetadata(value: unknown): Promise<Record<string, unknown>> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
 }
-
-export function integrationActivity(integrationId: string): IntegrationActivityItem[] | undefined {
-  const record = getIntegrationRecord(integrationId);
-  const workspace = getAdapter(integrationId);
+export async function integrationActivity(integrationId: string): Promise<IntegrationActivityItem[] | undefined> {
+  const record = await getIntegrationRecord(integrationId);
+  const workspace = await getAdapter(integrationId);
   if (!record || !workspace) return undefined;
-  const versions = listContractVersions(integrationId);
+  const versions = await listContractVersions(integrationId);
   const versionIds = new Set(versions.map((version) => version.id));
   const sourceIds = new Set(workspace.sources.map((source) => source.id));
   const ruleIds = new Set(
-    listIntegrationRules(integrationId, { includeArchived: true }).map((rule) => rule.id),
+    (await listIntegrationRules(integrationId, { includeArchived: true })).map((rule) => rule.id),
   );
-  const clarificationIds = new Set(
-    versions.flatMap((version) => listClarifications(version.id).map((item) => item.id)),
-  );
+  const clarificationIdsList: string[] = [];
+  for (const version of versions) {
+    const clarifications = await listClarifications(version.id);
+    for (const item of clarifications) {
+      clarificationIdsList.push(item.id);
+    }
+  }
+  const clarificationIds = new Set(clarificationIdsList);
+  const executions = await listExecutions(500);
   const executionIds = new Set(
-    listExecutions(500)
+    executions
       .filter((execution) => versionIds.has(execution.contractVersionId))
       .map((execution) => execution.id),
   );
@@ -1074,19 +1068,25 @@ export function integrationActivity(integrationId: string): IntegrationActivityI
     ['contractId', 'contractVersionId', 'publishedContractId', 'nextDraftId'].some(
       (key) => typeof metadata[key] === 'string' && versionIds.has(String(metadata[key])),
     );
-  const auditItems = listAuditEvents({ limit: 5000 }).events
-    .filter((event) => {
-      if (event.action.startsWith('integration.verification_')) return false;
-      if (relatedSubjectIds.has(event.subjectId)) return true;
-      const metadata = auditMetadata(event.metadata);
-      return (
-        metadata.integrationId === integrationId ||
-        metadata.adapterId === integrationId ||
-        metadataReferencesVersion(metadata) ||
-        (typeof metadata.sourceArtifactId === 'string' &&
-          sourceIds.has(metadata.sourceArtifactId))
-      );
-    })
+  const auditEvents = (await listAuditEvents({ limit: 5000 })).events;
+  const filteredEvents: typeof auditEvents = [];
+  for (const event of auditEvents) {
+    if (event.action.startsWith('integration.verification_')) continue;
+    if (relatedSubjectIds.has(event.subjectId)) {
+      filteredEvents.push(event);
+      continue;
+    }
+    const metadata = await auditMetadata(event.metadata);
+    if (
+      metadata.integrationId === integrationId ||
+      metadata.adapterId === integrationId ||
+      metadataReferencesVersion(metadata) ||
+      (typeof metadata.sourceArtifactId === 'string' && sourceIds.has(metadata.sourceArtifactId))
+    ) {
+      filteredEvents.push(event);
+    }
+  }
+  const auditItems = filteredEvents
     .map((event) =>
       integrationActivityItemSchema.parse({
         id: event.id,
@@ -1098,7 +1098,7 @@ export function integrationActivity(integrationId: string): IntegrationActivityI
         createdAt: event.createdAt,
       }),
     );
-  const verificationItems = listIntegrationVerificationRuns(integrationId).map((run) => {
+  const verificationItems = (await listIntegrationVerificationRuns(integrationId)).map((run) => {
     const passed = Number(run.summary.passed ?? 0);
     const failed = Number(run.summary.failed ?? 0);
     const warnings = Number(run.summary.warnings ?? 0);
@@ -1112,7 +1112,7 @@ export function integrationActivity(integrationId: string): IntegrationActivityI
       createdAt: run.completedAt ?? run.createdAt,
     });
   });
-  const aiItems = listAICalls().flatMap((call) => {
+  const aiItems = (await listAICalls()).flatMap((call) => {
     let metadata: Record<string, unknown>;
     try {
       metadata = JSON.parse(String(call.metadata_json ?? '{}')) as Record<string, unknown>;
@@ -1144,9 +1144,8 @@ export function integrationActivity(integrationId: string): IntegrationActivityI
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
     .slice(0, 200);
 }
-
-export function publicCreationDraft(integrationId: string) {
-  const draft = getIntegrationCreationDraft(integrationId);
+export async function publicCreationDraft(integrationId: string) {
+  const draft = await getIntegrationCreationDraft(integrationId);
   if (!draft) return undefined;
   return integrationCreationDraftSchema.parse({
     id: draft.id,
